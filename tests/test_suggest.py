@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from cv_service.application.code_guard import check_draft_code_guard, extract_numbers
@@ -391,8 +393,10 @@ async def test_bedrock_client_cost_cap_preflight_and_post_call_keeps_result(
     )
     client = BedrockLLMClient(
         region_name="ap-southeast-1",
-        model_id="anthropic.claude-3-5-sonnet-20241022-v2:0",
+        model_id="anthropic.claude-haiku-5-5",
         max_cost_usd=0.05,
+        input_price_per_1k_usd=0.003,
+        output_price_per_1k_usd=0.015,
         boto_client=MockBotoClient(),
     )
     # Exceeding the cap AFTER the call must not discard the (already paid) result.
@@ -882,3 +886,36 @@ async def test_suggest_merges_skills_sharing_one_passage_in_request(
         if e.suggestion is not None and e.suggestion.kind == SuggestionKind.REWRITE
     ]
     assert len(rewrites) <= 1
+
+
+async def test_bedrock_request_is_valid_for_claude_haiku_5_5() -> None:
+    captured: dict[str, Any] = {}
+
+    class CapturingBotoClient:
+        def converse(self, **kwargs: Any) -> dict[str, Any]:
+            captured.update(kwargs)
+            return {
+                "usage": {"inputTokens": 10, "outputTokens": 5},
+                "output": {"message": {"content": []}},
+            }
+
+    client = BedrockLLMClient(
+        region_name="ap-southeast-1",
+        model_id="anthropic.claude-haiku-5-5",
+        boto_client=CapturingBotoClient(),
+    )
+    item = RewriteCandidateRequest(
+        skill_id="python",
+        kind=SuggestionKind.REWRITE,
+        section=CvPassageType.EXPERIENCE,
+        passage_id="p-1",
+        original_text="Built Python services.",
+    )
+    await client.generate_rewrites(items=[item], target_level="MID", allowed_skill_ids=["python"])
+
+    assert captured["modelId"] == "anthropic.claude-haiku-5-5"
+    # Haiku 5.5 returns 400 for non-default sampling params.
+    assert "temperature" not in captured["inferenceConfig"]
+    # Forced tool use requires thinking to be off.
+    assert captured["toolConfig"]["toolChoice"] == {"tool": {"name": "emit_cv_rewrites"}}
+    assert captured["additionalModelRequestFields"] == {"thinking": {"type": "disabled"}}

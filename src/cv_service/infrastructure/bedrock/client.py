@@ -97,8 +97,8 @@ class BedrockLLMClient:
         region_name: str,
         model_id: str,
         max_cost_usd: float = 0.25,
-        input_price_per_1k_usd: float = 0.003,
-        output_price_per_1k_usd: float = 0.015,
+        input_price_per_1k_usd: float = 0.0001,
+        output_price_per_1k_usd: float = 0.0005,
         boto_client: Any | None = None,
     ) -> None:
         self._model_id = model_id
@@ -153,7 +153,11 @@ class BedrockLLMClient:
                         "tools": [_TOOL_SPEC],
                         "toolChoice": {"tool": {"name": "emit_cv_rewrites"}},
                     },
-                    inferenceConfig={"temperature": 0.2, "maxTokens": 2048},
+                    # Claude Haiku 5.5 rejects non-default sampling params, so no temperature.
+                    inferenceConfig={"maxTokens": 4096},
+                    # Forced tool use needs thinking off; Haiku 5.5 enables it by default
+                    # and allows disabling it at the default (medium) effort.
+                    additionalModelRequestFields={"thinking": {"type": "disabled"}},
                 )
             )
 
