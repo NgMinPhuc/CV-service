@@ -1,0 +1,206 @@
+syntax = "proto3";
+
+package cv;
+
+import "common/common.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/NgMinPhuc/Interview-proto/gen/go/cv;cvpb";
+option java_multiple_files = true;
+option java_package = "com.ngminphuc.interview.proto.cv";
+
+// CvService manages CV/JD parsing, candidate skill profiles, interview evidence,
+// and grounded CV improvement suggestions.
+service CvService {
+  // UploadCv parses a CV, extracts skills and project/experience passages,
+  // and embeds passages via AI-service.
+  rpc UploadCv(UploadCvRequest) returns (UploadCvResponse);
+
+  // ListCvs returns a paginated list of the authenticated user's uploaded CVs.
+  rpc ListCvs(ListCvsRequest) returns (ListCvsResponse);
+
+  // CreateJd parses a job description and extracts required skills and target level.
+  rpc CreateJd(CreateJdRequest) returns (CreateJdResponse);
+
+  // ListJds returns a paginated list of the authenticated user's job descriptions.
+  rpc ListJds(ListJdsRequest) returns (ListJdsResponse);
+
+  // GetProfile builds the CandidateProfile used to initialize an interview session.
+  rpc GetProfile(GetProfileRequest) returns (GetProfileResponse);
+
+  // PushSessionEvidence stores covered/missing interview nugget evidence after a session ends.
+  rpc PushSessionEvidence(PushSessionEvidenceRequest) returns (PushSessionEvidenceResponse);
+
+  // SuggestImprovements streams grounded CV rewrite and study suggestions
+  // verified by code and output guards against hallucination.
+  rpc SuggestImprovements(SuggestImprovementsRequest) returns (stream SuggestImprovementsResponse);
+
+  // DeleteCv permanently deletes a user's CV and its derived passages and suggestions (NFR5).
+  rpc DeleteCv(DeleteCvRequest) returns (DeleteCvResponse);
+
+  // PurgeUser permanently deletes all CV-service data belonging to a user (NFR5).
+  rpc PurgeUser(PurgeUserRequest) returns (PurgeUserResponse);
+}
+
+enum CvFileFormat {
+  CV_FILE_FORMAT_UNSPECIFIED = 0;
+  CV_FILE_FORMAT_PDF = 1;
+  CV_FILE_FORMAT_DOCX = 2;
+  CV_FILE_FORMAT_TEXT = 3;
+}
+
+enum SuggestionKind {
+  SUGGESTION_KIND_UNSPECIFIED = 0;
+  SUGGESTION_KIND_REWRITE = 1;
+  SUGGESTION_KIND_ADD_FROM_EVIDENCE = 2;
+  SUGGESTION_KIND_STUDY_RECOMMENDATION = 3;
+}
+
+enum SuggestionGuardStatus {
+  SUGGESTION_GUARD_STATUS_UNSPECIFIED = 0;
+  SUGGESTION_GUARD_STATUS_PASSED = 1;
+  SUGGESTION_GUARD_STATUS_DOWNGRADED_HALLUCINATION = 2;
+  SUGGESTION_GUARD_STATUS_DOWNGRADED_METRICS = 3;
+  SUGGESTION_GUARD_STATUS_DOWNGRADED_ROLE_CLAIM = 4;
+}
+
+// SuggestionStage indicates the streaming phase of a SuggestImprovements response.
+enum SuggestionStage {
+  SUGGESTION_STAGE_UNSPECIFIED = 0;
+  SUGGESTION_STAGE_GAP_ANALYSIS = 1;
+  SUGGESTION_STAGE_SUGGESTION = 2;
+  SUGGESTION_STAGE_COMPLETED = 3;
+}
+
+// CvPassagePreview is a frontend-facing CV passage without dense embedding vectors.
+message CvPassagePreview {
+  string passage_id = 1;
+  common.CvPassageType type = 2;
+  string text = 3;
+}
+
+// CvSummary is a lightweight summary of an uploaded CV for listing without raw content or embeddings.
+message CvSummary {
+  string cv_id = 1;
+  string label = 2;
+  CvFileFormat format = 3;
+  repeated common.SkillRef extracted_skills = 4;
+  google.protobuf.Timestamp created_at = 5;
+}
+
+// JdSummary is a lightweight summary of a job description for listing without raw text.
+message JdSummary {
+  string jd_id = 1;
+  string title = 2;
+  common.SkillLevel target_level = 3;
+  repeated common.JdSkill extracted_skills = 4;
+  google.protobuf.Timestamp created_at = 5;
+}
+
+message UploadCvRequest {
+  CvFileFormat format = 1;
+  bytes file_content = 2;
+  string raw_text = 3;
+  string label = 4;
+}
+
+message UploadCvResponse {
+  string cv_id = 1;
+  repeated common.SkillRef extracted_skills = 2;
+  repeated CvPassagePreview passages = 3;
+  google.protobuf.Timestamp created_at = 4;
+}
+
+message ListCvsRequest {
+  common.PageRequest page = 1;
+}
+
+message ListCvsResponse {
+  repeated CvSummary cvs = 1;
+  common.PageResponse page = 2;
+}
+
+message CreateJdRequest {
+  string title = 1;
+  string raw_text = 2;
+  common.SkillLevel target_level = 3;
+}
+
+message CreateJdResponse {
+  string jd_id = 1;
+  common.SkillLevel target_level = 2;
+  repeated common.JdSkill extracted_skills = 3;
+  google.protobuf.Timestamp created_at = 4;
+}
+
+message ListJdsRequest {
+  common.PageRequest page = 1;
+}
+
+message ListJdsResponse {
+  repeated JdSummary jds = 1;
+  common.PageResponse page = 2;
+}
+
+message GetProfileRequest {
+  string cv_id = 1;
+  string jd_id = 2;
+}
+
+message GetProfileResponse {
+  common.CandidateProfile profile = 1;
+}
+
+message PushSessionEvidenceRequest {
+  string session_id = 1;
+  string cv_id = 2;
+  string jd_id = 3;
+  repeated common.NuggetEvidence evidences = 4;
+}
+
+message PushSessionEvidenceResponse {
+  uint32 stored_count = 1;
+}
+
+message SuggestImprovementsRequest {
+  string cv_id = 1;
+  string jd_id = 2;
+  string session_id = 3;
+}
+
+message CvSuggestion {
+  string suggestion_id = 1;
+  string skill_id = 2;
+  SuggestionKind kind = 3;
+  common.CvPassageType section = 4;
+  string original_text = 5;
+  string suggested_text = 6;
+  string rationale = 7;
+  repeated string evidence_quotes = 8;
+  repeated common.ChunkRef study_materials = 9;
+  SuggestionGuardStatus guard_status = 10;
+}
+
+message SuggestImprovementsResponse {
+  SuggestionStage stage = 1;
+  CvSuggestion suggestion = 2;
+  bool is_final = 3;
+}
+
+message DeleteCvRequest {
+  string cv_id = 1;
+}
+
+message DeleteCvResponse {
+  bool deleted = 1;
+}
+
+message PurgeUserRequest {
+  string user_id = 1;
+}
+
+message PurgeUserResponse {
+  uint32 deleted_cvs = 1;
+  uint32 deleted_jds = 2;
+  uint32 deleted_evidences = 3;
+}

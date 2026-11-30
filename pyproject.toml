@@ -1,0 +1,88 @@
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cv-service"
+version = "0.1.0"
+description = "CV/JD parsing, candidate skill profiles, interview evidence, and grounded CV improvement suggestions."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "grpcio>=1.70.0",
+    "grpcio-health-checking>=1.70.0",
+    "grpcio-reflection>=1.70.0",
+    "protobuf>=5.29.0",
+    "psycopg[binary,pool]>=3.2.0",
+    "pgvector>=0.3.6",
+    "pydantic-settings>=2.6.0",
+    "cryptography>=44.0.0",
+    "PyJWT>=2.10.0",
+    "pypdf>=5.1.0",
+    "python-docx>=1.1.2",
+    "PyYAML>=6.0.2",
+    "boto3>=1.35.0",
+    "httpx>=0.28.0",
+    "typesafe-sdk==0.7.6",
+    "opentelemetry-api>=1.29.0",
+    "opentelemetry-sdk>=1.29.0",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.29.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.25.0",
+    "ruff>=0.8.0",
+    "mypy>=1.13.0",
+    "types-PyYAML>=6.0.12",
+    "types-protobuf>=5.29.0",
+]
+
+[project.scripts]
+cv-service = "cv_service.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["cv_service*", "gen*"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+exclude = ["src/gen"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["B008"]
+
+[tool.mypy]
+python_version = "3.11"
+mypy_path = "src:src/gen"
+strict = true
+warn_unused_ignores = true
+exclude = ["^src/gen/"]
+
+[[tool.mypy.overrides]]
+module = [
+    "common.*",
+    "cv.*",
+    "ai.*",
+    "identity.*",
+    "grpc.*",
+    "grpc_health.*",
+    "grpc_reflection.*",
+    "pgvector.*",
+    "boto3.*",
+    "botocore.*",
+    "docx.*",
+    "pypdf.*",
+    "typesafe_sdk.*",
+    "opentelemetry.*",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = [".", "src", "src/gen"]
+testpaths = ["tests"]
