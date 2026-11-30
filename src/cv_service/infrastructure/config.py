@@ -38,18 +38,19 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("CV_ENCRYPTION_KEY", "CV_ENC_KEY"),
     )
 
-    # AWS Bedrock (L4 Claude)
+    # AWS Bedrock (L4 Claude). Default: Claude Haiku 5.5; prices are Anthropic list prices
+    # ($0.10 / $0.50 per MTok) and may differ on Bedrock - override via env.
     aws_region: str = Field(default="ap-southeast-1", alias="AWS_REGION")
     bedrock_model_id: str = Field(
-        default="anthropic.claude-3-5-sonnet-20241022-v2:0",
+        default="anthropic.claude-haiku-5-5",
         alias="BEDROCK_MODEL_ID",
     )
     llm_max_cost_usd: float = Field(default=0.25, alias="LLM_MAX_COST_USD")
     llm_input_price_per_1k_usd: float = Field(
-        default=0.003, alias="LLM_INPUT_PRICE_PER_1K_USD"
+        default=0.0001, alias="LLM_INPUT_PRICE_PER_1K_USD"
     )
     llm_output_price_per_1k_usd: float = Field(
-        default=0.015, alias="LLM_OUTPUT_PRICE_PER_1K_USD"
+        default=0.0005, alias="LLM_OUTPUT_PRICE_PER_1K_USD"
     )
 
     # Env-level cost cap (NFR4): checked before every L4 call, enforced per UTC day.

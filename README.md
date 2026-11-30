@@ -40,7 +40,8 @@ buf generate proto/shared
 | `SKILLS_TAXONOMY_PATH` | `taxonomy/skills.yaml` | Path to canonical skills taxonomy |
 | `CV_ENCRYPTION_KEY` (alias `CV_ENC_KEY`) | dev 32-byte key | AES-256-GCM key (32 UTF-8 bytes, 64 hex, or base64) |
 | `AWS_REGION` | `ap-southeast-1` | AWS Bedrock region |
-| `BEDROCK_MODEL_ID` | `anthropic.claude-3-5-sonnet-20241022-v2:0` | Bedrock Claude model ID |
+| `BEDROCK_MODEL_ID` | `anthropic.claude-haiku-5-5` | Bedrock Claude model ID for L4 (Claude Haiku 5.5; use an inference profile ID if the region requires one) |
+| `LLM_INPUT_PRICE_PER_1K_USD` / `LLM_OUTPUT_PRICE_PER_1K_USD` | `0.0001` / `0.0005` | Per-1K-token prices used for cost tracking (Haiku 5.5 list price; set Bedrock prices here) |
 | `LLM_MAX_COST_USD` | `0.25` | Per-request L4 cost cap |
 | `JEV_API_KEY` / `JEV_API_URL` | `""` | Jev G2 guard API key / optional SDK `base_url` (via `typesafe-sdk`; adapter not yet verified against real Jev) |
 | `LLM_DAILY_BUDGET_USD` | `5.0` | Env-level daily L4 spend cap (UTC day). Each request first reserves `LLM_MAX_COST_USD` atomically in `llm_usage` (advisory lock), then settles to actual cost; over cap -> `RESOURCE_EXHAUSTED`. `0` disables |
