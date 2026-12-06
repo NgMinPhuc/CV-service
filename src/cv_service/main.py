@@ -26,9 +26,9 @@ from cv_service.infrastructure.ai_client.grpc_client import AiKnowledgeGrpcClien
 from cv_service.infrastructure.auth import IdentityJwksProvider, JwtVerifier
 from cv_service.infrastructure.bedrock.client import BedrockLLMClient
 from cv_service.infrastructure.bedrock.fake import FakeLLMClient
+from cv_service.infrastructure.bedrock.guardrail import BedrockGuardrailClient
 from cv_service.infrastructure.config import Settings
 from cv_service.infrastructure.crypto import AesGcmEncryptor
-from cv_service.infrastructure.jev.client import JevGuardClient
 from cv_service.infrastructure.jev.fake import FakeGuardClient
 from cv_service.infrastructure.logging import configure_logging
 from cv_service.infrastructure.postgres.migrations import run_migrations
@@ -81,10 +81,10 @@ async def serve(settings: Settings) -> None:
     if settings.ai_fake or settings.guard_fake:
         guard_client = FakeGuardClient()
     else:
-        guard_client = JevGuardClient(
-            api_key=settings.jev_api_key,
-            base_url=settings.jev_api_url,
-            timeout_seconds=settings.jev_timeout_seconds,
+        guard_client = BedrockGuardrailClient(
+            region_name=settings.aws_region,
+            guardrail_id=settings.bedrock_guardrail_id,
+            guardrail_version=settings.bedrock_guardrail_version,
         )
 
     servicer = CvServiceServicer(
