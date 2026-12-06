@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -38,13 +38,14 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("CV_ENCRYPTION_KEY", "CV_ENC_KEY"),
     )
 
-    # AWS Bedrock (L4 Claude). Default: Claude Haiku 5.5; prices are Anthropic list prices
-    # ($0.10 / $0.50 per MTok) and may differ on Bedrock - override via env.
+    # AWS Bedrock (L4 Claude, unified CLAUDE_FAST_MODEL_ID) and G2 Guardrails.
     aws_region: str = Field(default="ap-southeast-1", alias="AWS_REGION")
-    bedrock_model_id: str = Field(
-        default="anthropic.claude-haiku-5-5",
-        alias="BEDROCK_MODEL_ID",
+    claude_fast_model_id: str = Field(
+        default="global.anthropic.claude-haiku-4-5-20251001-v1:0",
+        validation_alias=AliasChoices("CLAUDE_FAST_MODEL_ID", "BEDROCK_MODEL_ID"),
     )
+    bedrock_guardrail_id: str = Field(default="", alias="BEDROCK_GUARDRAIL_ID")
+    bedrock_guardrail_version: str = Field(default="1", alias="BEDROCK_GUARDRAIL_VERSION")
     llm_max_cost_usd: float = Field(default=0.25, alias="LLM_MAX_COST_USD")
     llm_input_price_per_1k_usd: float = Field(
         default=0.0001, alias="LLM_INPUT_PRICE_PER_1K_USD"
@@ -79,3 +80,22 @@ class Settings(BaseSettings):
     embedding_dimension: int = Field(default=512, alias="EMBEDDING_DIMENSION")
     jwt_expected_issuer: str = Field(default="", alias="JWT_EXPECTED_ISSUER")
     jwt_expected_audience: str = Field(default="", alias="JWT_EXPECTED_AUDIENCE")
+
+    @property
+    def bedrock_model_id(self) -> str:
+        return self.claude_fast_model_id
+
+    @model_validator(mode="after")
+    def _validate_bedrock_region_and_profiles(self) -> Settings:
+        if self.aws_region.strip() != "ap-southeast-1":
+            raise ValueError(
+                f"AWS_REGION must be 'ap-southeast-1', got {self.aws_region!r}"
+            )
+        lower = self.claude_fast_model_id.strip().lower()
+        if lower.startswith(("us.", "eu.")):
+            raise ValueError(
+                f"CLAUDE_FAST_MODEL_ID={self.claude_fast_model_id!r} uses a forbidden "
+                "cross-region prefix (only apac., global., or bare ap-southeast-1 "
+                "model IDs are allowed)"
+            )
+        return self

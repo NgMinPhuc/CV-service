@@ -101,6 +101,7 @@ class BedrockLLMClient:
         output_price_per_1k_usd: float = 0.0005,
         boto_client: Any | None = None,
     ) -> None:
+        self._region_name = region_name
         self._model_id = model_id
         self._max_cost_usd = max_cost_usd
         self._input_price_per_1k_usd = input_price_per_1k_usd
@@ -177,6 +178,7 @@ class BedrockLLMClient:
         logger.info(
             "bedrock_l4_call_completed",
             extra={
+                "region": self._region_name,
                 "model_id": self._model_id,
                 "item_count": len(items),
                 "input_tokens": input_tokens,
