@@ -16,9 +16,15 @@ logger = logging.getLogger(__name__)
 class AiKnowledgeGrpcClient:
     """Implements Embedder and KnowledgeClient against AI-service over h2c gRPC."""
 
-    def __init__(self, ai_grpc_addr: str, timeout_seconds: float = 15.0) -> None:
+    def __init__(
+        self,
+        ai_grpc_addr: str,
+        timeout_seconds: float = 15.0,
+        embed_timeout_seconds: float = 30.0,
+    ) -> None:
         self._ai_grpc_addr = ai_grpc_addr
         self._timeout_seconds = timeout_seconds
+        self._embed_timeout_seconds = embed_timeout_seconds
 
     def _metadata(self, auth_token: str) -> list[tuple[str, str]]:
         if auth_token:
@@ -34,7 +40,7 @@ class AiKnowledgeGrpcClient:
                 response = await stub.EmbedTexts(
                     knowledge_service_pb2.EmbedTextsRequest(texts=texts),
                     metadata=self._metadata(auth_token),
-                    timeout=self._timeout_seconds,
+                    timeout=self._embed_timeout_seconds,
                 )
         except grpc.aio.AioRpcError as exc:
             logger.error(

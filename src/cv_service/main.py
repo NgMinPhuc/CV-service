@@ -61,7 +61,10 @@ async def serve(settings: Settings) -> None:
         embedder = FakeEmbedder(dimension=settings.embedding_dimension)
         knowledge_client = FakeKnowledgeClient()
     else:
-        ai_client = AiKnowledgeGrpcClient(settings.ai_grpc_addr)
+        ai_client = AiKnowledgeGrpcClient(
+            settings.ai_grpc_addr,
+            embed_timeout_seconds=settings.ai_embed_timeout_seconds,
+        )
         embedder = ai_client
         knowledge_client = ai_client
 
