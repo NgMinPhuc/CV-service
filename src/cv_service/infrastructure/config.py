@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     )
     identity_grpc_addr: str = Field(default="localhost:8101", alias="IDENTITY_GRPC_ADDR")
     ai_grpc_addr: str = Field(default="localhost:8103", alias="AI_GRPC_ADDR")
+    ai_embed_timeout_seconds: float = Field(default=30.0, alias="AI_EMBED_TIMEOUT_SECONDS")
     skills_taxonomy_path: Path = Field(
         default=Path("taxonomy/skills.yaml"),
         alias="SKILLS_TAXONOMY_PATH",
