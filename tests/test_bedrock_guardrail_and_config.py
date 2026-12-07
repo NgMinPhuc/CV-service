@@ -19,6 +19,13 @@ def test_claude_fast_model_default_and_alias() -> None:
     assert cfg.claude_fast_model_id == "global.anthropic.claude-haiku-4-5-20251001-v1:0"
     assert cfg.bedrock_model_id == cfg.claude_fast_model_id
 
+    cfg_jp = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        CLAUDE_FAST_MODEL_ID="jp.anthropic.claude-haiku-4-5-20251001-v1:0",
+    )
+    assert cfg_jp.claude_fast_model_id == "jp.anthropic.claude-haiku-4-5-20251001-v1:0"
+    assert cfg_jp.aws_region == "ap-northeast-1"
+
     cfg_alias = Settings(
         _env_file=None,  # type: ignore[call-arg]
         BEDROCK_MODEL_ID="apac.anthropic.claude-haiku-4-5-20251001-v1:0",
@@ -26,9 +33,9 @@ def test_claude_fast_model_default_and_alias() -> None:
     assert cfg_alias.claude_fast_model_id == "apac.anthropic.claude-haiku-4-5-20251001-v1:0"
 
 
-@pytest.mark.parametrize("region", ["us-east-1", "eu-west-1", "ap-northeast-1"])
-def test_non_singapore_region_rejected(region: str) -> None:
-    with pytest.raises(ValidationError, match="ap-southeast-1"):
+@pytest.mark.parametrize("region", ["us-east-1", "eu-west-1", "ap-southeast-1"])
+def test_non_tokyo_region_rejected(region: str) -> None:
+    with pytest.raises(ValidationError, match="ap-northeast-1"):
         Settings(_env_file=None, AWS_REGION=region)  # type: ignore[call-arg]
 
 

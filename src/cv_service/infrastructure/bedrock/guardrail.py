@@ -31,7 +31,7 @@ class BedrockGuardrailClient:
     def __init__(
         self,
         *,
-        region_name: str = "ap-southeast-1",
+        region_name: str = "ap-northeast-1",
         guardrail_id: str,
         guardrail_version: str = "1",
         boto_client: Any | None = None,

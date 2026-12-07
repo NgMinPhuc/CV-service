@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     )
 
     # AWS Bedrock (L4 Claude, unified CLAUDE_FAST_MODEL_ID) and G2 Guardrails.
-    aws_region: str = Field(default="ap-southeast-1", alias="AWS_REGION")
+    aws_region: str = Field(default="ap-northeast-1", alias="AWS_REGION")
     claude_fast_model_id: str = Field(
         default="global.anthropic.claude-haiku-4-5-20251001-v1:0",
         validation_alias=AliasChoices("CLAUDE_FAST_MODEL_ID", "BEDROCK_MODEL_ID"),
@@ -87,15 +87,15 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_bedrock_region_and_profiles(self) -> Settings:
-        if self.aws_region.strip() != "ap-southeast-1":
+        if self.aws_region.strip() != "ap-northeast-1":
             raise ValueError(
-                f"AWS_REGION must be 'ap-southeast-1', got {self.aws_region!r}"
+                f"AWS_REGION must be 'ap-northeast-1', got {self.aws_region!r}"
             )
         lower = self.claude_fast_model_id.strip().lower()
         if lower.startswith(("us.", "eu.")):
             raise ValueError(
                 f"CLAUDE_FAST_MODEL_ID={self.claude_fast_model_id!r} uses a forbidden "
-                "cross-region prefix (only apac., global., or bare ap-southeast-1 "
+                "cross-region prefix (only jp., apac., global., or bare ap-northeast-1 "
                 "model IDs are allowed)"
             )
         return self
