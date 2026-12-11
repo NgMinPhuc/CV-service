@@ -7,7 +7,6 @@ from pathlib import Path
 from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-
 # Tokyo (original deployment, Amazon Rerank) and Sydney (new account is SCP-locked there,
 # self-hosted rerank, ADR-0008). Other regions lack the model set we rely on.
 ALLOWED_AWS_REGIONS = frozenset({"ap-northeast-1", "ap-southeast-2"})
@@ -53,12 +52,8 @@ class Settings(BaseSettings):
     bedrock_guardrail_id: str = Field(default="", alias="BEDROCK_GUARDRAIL_ID")
     bedrock_guardrail_version: str = Field(default="1", alias="BEDROCK_GUARDRAIL_VERSION")
     llm_max_cost_usd: float = Field(default=0.25, alias="LLM_MAX_COST_USD")
-    llm_input_price_per_1k_usd: float = Field(
-        default=0.0001, alias="LLM_INPUT_PRICE_PER_1K_USD"
-    )
-    llm_output_price_per_1k_usd: float = Field(
-        default=0.0005, alias="LLM_OUTPUT_PRICE_PER_1K_USD"
-    )
+    llm_input_price_per_1k_usd: float = Field(default=0.0001, alias="LLM_INPUT_PRICE_PER_1K_USD")
+    llm_output_price_per_1k_usd: float = Field(default=0.0005, alias="LLM_OUTPUT_PRICE_PER_1K_USD")
 
     # Env-level cost cap (NFR4): checked before every L4 call, enforced per UTC day.
     llm_daily_budget_usd: float = Field(default=5.0, alias="LLM_DAILY_BUDGET_USD")
@@ -95,8 +90,7 @@ class Settings(BaseSettings):
     def _validate_bedrock_region_and_profiles(self) -> Settings:
         if self.aws_region.strip() not in ALLOWED_AWS_REGIONS:
             raise ValueError(
-                f"AWS_REGION must be one of {sorted(ALLOWED_AWS_REGIONS)}, "
-                f"got {self.aws_region!r}"
+                f"AWS_REGION must be one of {sorted(ALLOWED_AWS_REGIONS)}, got {self.aws_region!r}"
             )
         lower = self.claude_fast_model_id.strip().lower()
         if lower.startswith(("us.", "eu.")):
