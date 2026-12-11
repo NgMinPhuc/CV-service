@@ -7,9 +7,9 @@ from pathlib import Path
 from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# Tokyo (original deployment, Amazon Rerank) and Sydney (new account is SCP-locked there,
-# self-hosted rerank, ADR-0008). Other regions lack the model set we rely on.
-ALLOWED_AWS_REGIONS = frozenset({"ap-northeast-1", "ap-southeast-2"})
+# Sydney (ap-southeast-2) is the only supported deployment region.
+ALLOWED_AWS_REGIONS = frozenset({"ap-southeast-2"})
+ALLOWED_INFERENCE_PROFILE_PREFIXES = frozenset({"au", "apac", "global"})
 
 
 class Settings(BaseSettings):
@@ -44,7 +44,7 @@ class Settings(BaseSettings):
     )
 
     # AWS Bedrock (L4 Claude, unified CLAUDE_FAST_MODEL_ID) and G2 Guardrails.
-    aws_region: str = Field(default="ap-northeast-1", alias="AWS_REGION")
+    aws_region: str = Field(default="ap-southeast-2", alias="AWS_REGION")
     claude_fast_model_id: str = Field(
         default="global.anthropic.claude-haiku-4-5-20251001-v1:0",
         validation_alias=AliasChoices("CLAUDE_FAST_MODEL_ID", "BEDROCK_MODEL_ID"),
@@ -93,10 +93,11 @@ class Settings(BaseSettings):
                 f"AWS_REGION must be one of {sorted(ALLOWED_AWS_REGIONS)}, got {self.aws_region!r}"
             )
         lower = self.claude_fast_model_id.strip().lower()
-        if lower.startswith(("us.", "eu.")):
+        parts = lower.split(".")
+        if len(parts) >= 3 and parts[0] not in ALLOWED_INFERENCE_PROFILE_PREFIXES:
             raise ValueError(
                 f"CLAUDE_FAST_MODEL_ID={self.claude_fast_model_id!r} uses a forbidden "
-                "cross-region prefix (only jp., au., apac., global., or bare in-region "
+                "cross-region prefix (only au., apac., global., or bare in-region "
                 "model IDs are allowed)"
             )
         return self

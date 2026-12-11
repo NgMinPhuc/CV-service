@@ -19,12 +19,12 @@ def test_claude_fast_model_default_and_alias() -> None:
     assert cfg.claude_fast_model_id == "global.anthropic.claude-haiku-4-5-20251001-v1:0"
     assert cfg.bedrock_model_id == cfg.claude_fast_model_id
 
-    cfg_jp = Settings(
+    cfg_au = Settings(
         _env_file=None,  # type: ignore[call-arg]
-        CLAUDE_FAST_MODEL_ID="jp.anthropic.claude-haiku-4-5-20251001-v1:0",
+        CLAUDE_FAST_MODEL_ID="au.anthropic.claude-haiku-4-5-20251001-v1:0",
     )
-    assert cfg_jp.claude_fast_model_id == "jp.anthropic.claude-haiku-4-5-20251001-v1:0"
-    assert cfg_jp.aws_region == "ap-northeast-1"
+    assert cfg_au.claude_fast_model_id == "au.anthropic.claude-haiku-4-5-20251001-v1:0"
+    assert cfg_au.aws_region == "ap-southeast-2"
 
     cfg_alias = Settings(
         _env_file=None,  # type: ignore[call-arg]
