@@ -8,6 +8,11 @@ from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+# Tokyo (original deployment, Amazon Rerank) and Sydney (new account is SCP-locked there,
+# self-hosted rerank, ADR-0008). Other regions lack the model set we rely on.
+ALLOWED_AWS_REGIONS = frozenset({"ap-northeast-1", "ap-southeast-2"})
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -88,15 +93,16 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_bedrock_region_and_profiles(self) -> Settings:
-        if self.aws_region.strip() != "ap-northeast-1":
+        if self.aws_region.strip() not in ALLOWED_AWS_REGIONS:
             raise ValueError(
-                f"AWS_REGION must be 'ap-northeast-1', got {self.aws_region!r}"
+                f"AWS_REGION must be one of {sorted(ALLOWED_AWS_REGIONS)}, "
+                f"got {self.aws_region!r}"
             )
         lower = self.claude_fast_model_id.strip().lower()
         if lower.startswith(("us.", "eu.")):
             raise ValueError(
                 f"CLAUDE_FAST_MODEL_ID={self.claude_fast_model_id!r} uses a forbidden "
-                "cross-region prefix (only jp., apac., global., or bare ap-northeast-1 "
+                "cross-region prefix (only jp., au., apac., global., or bare in-region "
                 "model IDs are allowed)"
             )
         return self
