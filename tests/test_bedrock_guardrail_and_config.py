@@ -34,9 +34,18 @@ def test_claude_fast_model_default_and_alias() -> None:
 
 
 @pytest.mark.parametrize("region", ["us-east-1", "eu-west-1", "ap-southeast-1"])
-def test_non_tokyo_region_rejected(region: str) -> None:
-    with pytest.raises(ValidationError, match="ap-northeast-1"):
+def test_unsupported_region_rejected(region: str) -> None:
+    with pytest.raises(ValidationError, match="AWS_REGION must be one of"):
         Settings(_env_file=None, AWS_REGION=region)  # type: ignore[call-arg]
+
+
+def test_sydney_region_with_au_profile_accepted() -> None:
+    cfg = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        AWS_REGION="ap-southeast-2",
+        CLAUDE_FAST_MODEL_ID="au.anthropic.claude-haiku-4-5-20251001-v1:0",
+    )
+    assert cfg.aws_region == "ap-southeast-2"
 
 
 @pytest.mark.parametrize(
