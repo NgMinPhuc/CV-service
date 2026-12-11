@@ -1,0 +1,466 @@
+"""SuggestImprovements 5-stage streaming pipeline (Plan 003: L4 Claude + Code Guard + G2 Jev)."""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import AsyncIterator
+from dataclasses import replace
+from datetime import UTC, datetime
+
+from cv_service.application.code_guard import check_draft_code_guard
+from cv_service.domain.errors import (
+    CostCapExceededError,
+    ExternalServiceError,
+    InvalidInputError,
+    NotFoundError,
+    PaidExternalServiceError,
+    PermissionDeniedError,
+)
+from cv_service.domain.models import (
+    AuthContext,
+    ChunkRef,
+    CvPassage,
+    CvPassageType,
+    CvSuggestion,
+    LLMRewriteResult,
+    NuggetLabel,
+    RewriteCandidateRequest,
+    RewriteDraft,
+    RoleGuardItem,
+    SuggestionGuardStatus,
+    SuggestionKind,
+    SuggestionStage,
+    SuggestionStreamEvent,
+)
+from cv_service.domain.ports import (
+    CvRepository,
+    EvidenceRepository,
+    GuardClient,
+    JdRepository,
+    KnowledgeClient,
+    LLMClient,
+    SuggestionRepository,
+    UsageRepository,
+)
+from cv_service.infrastructure.parsing.redact import redact_pii
+from cv_service.infrastructure.taxonomy.skills import SkillTaxonomy
+
+logger = logging.getLogger(__name__)
+
+
+class SuggestImprovementsUseCase:
+    """Streams grounded CV suggestions with strictly <=1 L4 call and <=1 G2 call per request."""
+
+    def __init__(
+        self,
+        *,
+        cv_repo: CvRepository,
+        jd_repo: JdRepository,
+        evidence_repo: EvidenceRepository,
+        suggestion_repo: SuggestionRepository,
+        llm_client: LLMClient,
+        guard_client: GuardClient,
+        knowledge_client: KnowledgeClient,
+        taxonomy: SkillTaxonomy,
+        study_chunks_per_skill: int = 3,
+        usage_repo: UsageRepository | None = None,
+        daily_budget_usd: float = 0.0,
+        daily_limit_per_user: int = 0,
+        reserve_cost_usd: float = 0.0,
+    ) -> None:
+        self._reserve_cost_usd = reserve_cost_usd
+        self._usage_repo = usage_repo
+        self._daily_budget_usd = daily_budget_usd
+        self._daily_limit_per_user = daily_limit_per_user
+        self._cv_repo = cv_repo
+        self._jd_repo = jd_repo
+        self._evidence_repo = evidence_repo
+        self._suggestion_repo = suggestion_repo
+        self._llm_client = llm_client
+        self._guard_client = guard_client
+        self._knowledge_client = knowledge_client
+        self._taxonomy = taxonomy
+        self._study_chunks_per_skill = study_chunks_per_skill
+
+    async def execute(
+        self,
+        *,
+        auth: AuthContext,
+        cv_id: str,
+        jd_id: str,
+        session_id: str = "",
+    ) -> AsyncIterator[SuggestionStreamEvent]:
+        if not cv_id.strip() or not jd_id.strip():
+            raise InvalidInputError("cv_id and jd_id are required")
+
+        cv = await self._cv_repo.get_cv(cv_id.strip())
+        if cv is None:
+            raise NotFoundError(f"CV not found: {cv_id}")
+        jd = await self._jd_repo.get_jd(jd_id.strip())
+        if jd is None:
+            raise NotFoundError(f"JD not found: {jd_id}")
+
+        if not auth.is_service and (cv.user_id != auth.user_id or jd.user_id != auth.user_id):
+            raise PermissionDeniedError("Caller does not own the requested CV or JD")
+
+        # ── Stage 1: Gap Analysis (pure code) ─────────────────────────────────
+        evidences = await self._evidence_repo.list_evidence(
+            cv_id=cv.cv_id,
+            jd_id=jd.jd_id,
+            session_id=session_id.strip() or None,
+        )
+        covered_quotes_by_skill: dict[str, list[str]] = {}
+        for ev in evidences:
+            if ev.label == NuggetLabel.COVERED:
+                quote = redact_pii(ev.quote) if ev.quote else ""
+                covered_quotes_by_skill.setdefault(ev.skill_id, [])
+                if quote:
+                    covered_quotes_by_skill[ev.skill_id].append(quote)
+
+        cv_skill_set = set(cv.extracted_skill_ids)
+        covered_skill_set = set(covered_quotes_by_skill.keys())
+        allowed_skill_ids = cv_skill_set | covered_skill_set
+
+        rewrite_requests: list[RewriteCandidateRequest] = []
+        rewrite_index_by_passage: dict[str, int] = {}
+        missing_skill_ids: list[str] = []
+
+        for jd_skill in jd.extracted_skills:
+            sid = jd_skill.skill_id
+            if sid in cv_skill_set:
+                passage = _select_best_passage(cv.passages, sid, self._taxonomy)
+                original_text = redact_pii(passage.text) if passage else ""
+                section = passage.passage_type if passage else CvPassageType.EXPERIENCE
+                passage_id = passage.passage_id if passage else ""
+                if original_text and passage_id in rewrite_index_by_passage:
+                    # One REWRITE request per passage: merge extra skills into the first one.
+                    idx = rewrite_index_by_passage[passage_id]
+                    prev = rewrite_requests[idx]
+                    rewrite_requests[idx] = replace(
+                        prev,
+                        also_skill_ids=[*prev.also_skill_ids, sid],
+                        evidence_quotes=[
+                            *prev.evidence_quotes,
+                            *covered_quotes_by_skill.get(sid, []),
+                        ],
+                    )
+                elif original_text:
+                    rewrite_index_by_passage[passage_id] = len(rewrite_requests)
+                    rewrite_requests.append(
+                        RewriteCandidateRequest(
+                            skill_id=sid,
+                            kind=SuggestionKind.REWRITE,
+                            section=section,
+                            passage_id=passage_id,
+                            original_text=original_text,
+                            evidence_quotes=covered_quotes_by_skill.get(sid, []),
+                        )
+                    )
+            elif sid in covered_skill_set:
+                quotes = covered_quotes_by_skill.get(sid, [])
+                rewrite_requests.append(
+                    RewriteCandidateRequest(
+                        skill_id=sid,
+                        kind=SuggestionKind.ADD_FROM_EVIDENCE,
+                        section=CvPassageType.EXPERIENCE,
+                        passage_id="",
+                        original_text="",
+                        evidence_quotes=quotes,
+                    )
+                )
+            else:
+                missing_skill_ids.append(sid)
+
+        logger.info(
+            "suggest_gap_analysis_completed",
+            extra={
+                "cv_id": cv.cv_id,
+                "jd_id": jd.jd_id,
+                "rewrite_count": len(rewrite_requests),
+                "missing_count": len(missing_skill_ids),
+            },
+        )
+        yield SuggestionStreamEvent(stage=SuggestionStage.GAP_ANALYSIS)
+
+        # ── Stage 2: L4 Claude (strictly 1 call if rewrite_requests non-empty) ─
+        drafts: list[RewriteDraft] = []
+        if rewrite_requests:
+            llm_result = await self._call_llm_with_budget(
+                user_id=cv.user_id,
+                rewrite_requests=rewrite_requests,
+                target_level=jd.target_level.value,
+                allowed_skill_ids=sorted(allowed_skill_ids),
+            )
+            # Never trust LLM-returned original_text / evidence_quotes as ground truth:
+            # bind every draft back to the trusted server-side RewriteCandidateRequest.
+            # Drafts whose (skill_id, kind) was not requested, and duplicates, are dropped.
+            trusted_by_key: dict[tuple[str, SuggestionKind], RewriteCandidateRequest] = {
+                (req.skill_id, req.kind): req for req in rewrite_requests
+            }
+            seen_keys: set[tuple[str, SuggestionKind]] = set()
+            for raw_draft in llm_result.drafts:
+                key = (raw_draft.skill_id, raw_draft.kind)
+                trusted = trusted_by_key.get(key)
+                if trusted is None or key in seen_keys:
+                    logger.warning(
+                        "suggest_draft_dropped_unrequested",
+                        extra={"cv_id": cv.cv_id, "jd_id": jd.jd_id},
+                    )
+                    continue
+                seen_keys.add(key)
+                drafts.append(
+                    RewriteDraft(
+                        skill_id=trusted.skill_id,
+                        kind=trusted.kind,
+                        section=trusted.section,
+                        original_text=trusted.original_text,
+                        suggested_text=raw_draft.suggested_text,
+                        rationale=raw_draft.rationale,
+                        evidence_quotes=list(trusted.evidence_quotes),
+                    )
+                )
+
+        # ── Stage 3: Deterministic Code Guard ─────────────────────────────────
+        # Track (draft, guard_status_or_none)
+        evaluated: list[tuple[RewriteDraft, SuggestionGuardStatus | None]] = []
+        survivors: list[tuple[int, RewriteDraft]] = []
+
+        for idx, draft in enumerate(drafts):
+            code_violation = check_draft_code_guard(
+                draft,
+                allowed_skill_ids=allowed_skill_ids,
+                taxonomy=self._taxonomy,
+            )
+            evaluated.append((draft, code_violation))
+            if code_violation is None:
+                survivors.append((idx, draft))
+
+        # ── Stage 4: G2 Jev Output Guard (1 call if survivors non-empty; 0 if empty)
+        if survivors:
+            guard_items = [
+                RoleGuardItem(
+                    item_id=f"item-{idx}",
+                    original_text=redact_pii(draft.original_text),
+                    suggested_text=redact_pii(draft.suggested_text),
+                    evidence_quotes=[redact_pii(q) for q in draft.evidence_quotes],
+                )
+                for idx, draft in survivors
+            ]
+            try:
+                verdicts = await self._guard_client.check_role_claims(guard_items)
+            except ExternalServiceError:
+                # Fail closed without aborting: survivors are downgraded to study material.
+                logger.warning(
+                    "suggest_g2_guard_unavailable",
+                    extra={"cv_id": cv.cv_id, "jd_id": jd.jd_id, "item_count": len(guard_items)},
+                )
+                verdicts = []
+            verdict_by_id = {v.item_id: v.passed for v in verdicts}
+            for idx, draft in survivors:
+                passed = verdict_by_id.get(f"item-{idx}", False)
+                status = (
+                    SuggestionGuardStatus.PASSED
+                    if passed
+                    else SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM
+                )
+                evaluated[idx] = (draft, status)
+
+        # ── Stage 5: Downgrade + Study Materials + Persist + Stream ───────────
+        study_skill_ids_needed: list[str] = []
+        for draft, eval_status in evaluated:
+            if eval_status != SuggestionGuardStatus.PASSED:
+                study_skill_ids_needed.append(draft.skill_id)
+        study_skill_ids_needed.extend(missing_skill_ids)
+        unique_study_skills = sorted(set(study_skill_ids_needed))
+
+        chunks_by_skill: dict[str, list[ChunkRef]] = {}
+        if unique_study_skills:
+            chunks_by_skill = await self._knowledge_client.get_skill_chunks(
+                unique_study_skills,
+                limit_per_skill=self._study_chunks_per_skill,
+                auth_token=auth.raw_token,
+            )
+
+        final_suggestions: list[CvSuggestion] = []
+        for draft, guard_status in evaluated:
+            resolved_status = guard_status or SuggestionGuardStatus.PASSED
+            if resolved_status == SuggestionGuardStatus.PASSED:
+                final_suggestions.append(
+                    CvSuggestion(
+                        suggestion_id=str(uuid.uuid4()),
+                        skill_id=draft.skill_id,
+                        kind=draft.kind,
+                        section=draft.section,
+                        original_text=draft.original_text,
+                        suggested_text=draft.suggested_text,
+                        rationale=draft.rationale,
+                        evidence_quotes=list(draft.evidence_quotes),
+                        study_materials=[],
+                        guard_status=SuggestionGuardStatus.PASSED,
+                    )
+                )
+            else:
+                final_suggestions.append(
+                    CvSuggestion(
+                        suggestion_id=str(uuid.uuid4()),
+                        skill_id=draft.skill_id,
+                        kind=SuggestionKind.STUDY_RECOMMENDATION,
+                        section=draft.section,
+                        original_text=draft.original_text,
+                        suggested_text="",
+                        rationale=(
+                            f"Downgraded ({resolved_status.value}): review grounded study "
+                            f"materials for {draft.skill_id} before updating your CV."
+                        ),
+                        evidence_quotes=list(draft.evidence_quotes),
+                        study_materials=list(chunks_by_skill.get(draft.skill_id, [])),
+                        guard_status=resolved_status,
+                    )
+                )
+
+        for sid in missing_skill_ids:
+            final_suggestions.append(
+                CvSuggestion(
+                    suggestion_id=str(uuid.uuid4()),
+                    skill_id=sid,
+                    kind=SuggestionKind.STUDY_RECOMMENDATION,
+                    section=CvPassageType.OTHER,
+                    original_text="",
+                    suggested_text="",
+                    rationale=(
+                        f"Skill '{sid}' is required by the JD but not yet evidenced "
+                        "in CV or interview."
+                    ),
+                    evidence_quotes=[],
+                    study_materials=list(chunks_by_skill.get(sid, [])),
+                    guard_status=SuggestionGuardStatus.PASSED,
+                )
+            )
+
+        await self._suggestion_repo.save_suggestions(
+            user_id=cv.user_id,
+            cv_id=cv.cv_id,
+            jd_id=jd.jd_id,
+            session_id=session_id.strip(),
+            suggestions=final_suggestions,
+        )
+
+        logger.info(
+            "suggest_improvements_persisted",
+            extra={
+                "cv_id": cv.cv_id,
+                "jd_id": jd.jd_id,
+                "total_suggestions": len(final_suggestions),
+                "passed_count": sum(
+                    1
+                    for s in final_suggestions
+                    if s.guard_status == SuggestionGuardStatus.PASSED
+                    and s.kind != SuggestionKind.STUDY_RECOMMENDATION
+                ),
+                "downgraded_count": sum(
+                    1
+                    for s in final_suggestions
+                    if s.guard_status != SuggestionGuardStatus.PASSED
+                ),
+            },
+        )
+
+        for sug in final_suggestions:
+            yield SuggestionStreamEvent(
+                stage=SuggestionStage.SUGGESTION,
+                suggestion=sug,
+                is_final=False,
+            )
+
+        yield SuggestionStreamEvent(
+            stage=SuggestionStage.COMPLETED,
+            suggestion=None,
+            is_final=True,
+        )
+
+    async def _call_llm_with_budget(
+        self,
+        *,
+        user_id: str,
+        rewrite_requests: list[RewriteCandidateRequest],
+        target_level: str,
+        allowed_skill_ids: list[str],
+    ) -> LLMRewriteResult:
+        """Reserve budget atomically before L4, then settle the reservation with actual cost."""
+        repo = self._usage_repo
+        if repo is None:
+            return await self._llm_client.generate_rewrites(
+                rewrite_requests,
+                target_level=target_level,
+                allowed_skill_ids=allowed_skill_ids,
+            )
+        day = datetime.now(UTC).date()
+        reservation_id = await repo.reserve(
+            day=day,
+            user_id=user_id,
+            estimate_usd=self._reserve_cost_usd,
+            daily_budget_usd=self._daily_budget_usd,
+            daily_limit_per_user=self._daily_limit_per_user,
+        )
+        cost = 0.0
+        tokens = 0
+        attempted = True
+        try:
+            result = await self._llm_client.generate_rewrites(
+                rewrite_requests,
+                target_level=target_level,
+                allowed_skill_ids=allowed_skill_ids,
+            )
+            cost = result.estimated_cost_usd
+            tokens = result.input_tokens + result.output_tokens
+            return result
+        except CostCapExceededError:
+            attempted = False  # rejected pre-flight: no Bedrock call was made
+            raise
+        except PaidExternalServiceError as exc:
+            cost = exc.cost_usd
+            tokens = exc.input_tokens + exc.output_tokens
+            raise
+        finally:
+            await self._settle(repo, reservation_id, attempted=attempted, cost=cost, tokens=tokens)
+
+    @staticmethod
+    async def _settle(
+        repo: UsageRepository, reservation_id: int, *, attempted: bool, cost: float, tokens: int
+    ) -> None:
+        # A ledger error must never mask a successful, already-paid result.
+        try:
+            if attempted:
+                await repo.finalize(reservation_id, cost_usd=cost, tokens=tokens)
+            else:
+                await repo.release(reservation_id)
+        except Exception:
+            logger.error(
+                "llm_usage_settle_failed",
+                extra={"reservation_id": reservation_id, "cost_usd": cost},
+                exc_info=True,
+            )
+
+
+def _select_best_passage(
+    passages: list[CvPassage],
+    skill_id: str,
+    taxonomy: SkillTaxonomy,
+) -> CvPassage | None:
+    """Pick the first EXPERIENCE/PROJECT passage mentioning skill_id, or fallback to any passage."""
+    matching: list[CvPassage] = []
+    for passage in passages:
+        if skill_id in taxonomy.extract_skill_ids(passage.text):
+            matching.append(passage)
+    for preferred_type in (CvPassageType.EXPERIENCE, CvPassageType.PROJECT):
+        for p in matching:
+            if p.passage_type == preferred_type:
+                return p
+    if matching:
+        return matching[0]
+    for preferred_type in (CvPassageType.EXPERIENCE, CvPassageType.PROJECT):
+        for p in passages:
+            if p.passage_type == preferred_type:
+                return p
+    return passages[0] if passages else None
