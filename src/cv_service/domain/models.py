@@ -262,7 +262,7 @@ class LLMRewriteResult:
 
 @dataclass(frozen=True)
 class RoleGuardItem:
-    """Single pair evaluated by G2 Jev output guard (strictly redacted)."""
+    """Single pair evaluated by G2 output guard (strictly redacted)."""
 
     item_id: str
     original_text: str

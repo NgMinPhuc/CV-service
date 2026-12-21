@@ -24,8 +24,7 @@ from cv_service.application.profile_use_cases import (
 from cv_service.application.suggest import SuggestImprovementsUseCase
 from cv_service.infrastructure.ai_client.fake import FakeEmbedder, FakeKnowledgeClient
 from cv_service.infrastructure.auth import JwtVerifier
-from cv_service.infrastructure.bedrock.fake import FakeLLMClient
-from cv_service.infrastructure.jev.fake import FakeGuardClient
+from cv_service.infrastructure.bedrock.fake import FakeGuardClient, FakeLLMClient
 from cv_service.infrastructure.postgres.memory_repositories import InMemoryStore
 from cv_service.infrastructure.taxonomy.skills import SkillTaxonomy
 from tests.conftest import RsaKeyHelper

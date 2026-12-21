@@ -17,9 +17,8 @@ from docx import Document
 from cv_service.domain.models import AuthContext, Role
 from cv_service.infrastructure.ai_client.fake import FakeEmbedder, FakeKnowledgeClient
 from cv_service.infrastructure.auth import JwtVerifier
-from cv_service.infrastructure.bedrock.fake import FakeLLMClient
+from cv_service.infrastructure.bedrock.fake import FakeGuardClient, FakeLLMClient
 from cv_service.infrastructure.crypto import AesGcmEncryptor
-from cv_service.infrastructure.jev.fake import FakeGuardClient
 from cv_service.infrastructure.postgres.memory_repositories import InMemoryStore
 from cv_service.infrastructure.taxonomy.skills import SkillTaxonomy
 

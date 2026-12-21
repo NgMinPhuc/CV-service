@@ -24,7 +24,7 @@ class UnauthenticatedError(DomainError):
 
 
 class ExternalServiceError(DomainError):
-    """Raised when an upstream dependency (AI-service, Bedrock, Jev) fails."""
+    """Raised when an upstream dependency (AI-service, Bedrock) fails."""
 
 
 class PaidExternalServiceError(ExternalServiceError):
