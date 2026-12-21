@@ -59,11 +59,6 @@ class Settings(BaseSettings):
     llm_daily_budget_usd: float = Field(default=5.0, alias="LLM_DAILY_BUDGET_USD")
     suggest_daily_limit_per_user: int = Field(default=10, alias="SUGGEST_DAILY_LIMIT_PER_USER")
 
-    # Jev (G2 output guard)
-    jev_api_url: str = Field(default="", alias="JEV_API_URL")
-    jev_api_key: str = Field(default="", alias="JEV_API_KEY")
-    jev_timeout_seconds: float = Field(default=15.0, alias="JEV_TIMEOUT_SECONDS")
-
     # Feature flags for deterministic fakes in dev/test
     ai_fake: bool = Field(default=False, alias="AI_FAKE")
     llm_fake: bool = Field(default=False, alias="LLM_FAKE")
