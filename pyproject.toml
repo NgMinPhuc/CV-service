@@ -22,8 +22,6 @@ dependencies = [
     "python-docx>=1.1.2",
     "PyYAML>=6.0.2",
     "boto3>=1.35.0",
-    "httpx>=0.28.0",
-    "typesafe-sdk==0.7.6",
     "opentelemetry-api>=1.29.0",
     "opentelemetry-sdk>=1.29.0",
     "opentelemetry-exporter-otlp-proto-grpc>=1.29.0",
@@ -76,7 +74,6 @@ module = [
     "botocore.*",
     "docx.*",
     "pypdf.*",
-    "typesafe_sdk.*",
     "opentelemetry.*",
 ]
 ignore_missing_imports = true

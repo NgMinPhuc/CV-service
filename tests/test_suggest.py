@@ -37,9 +37,7 @@ from cv_service.domain.models import (
 )
 from cv_service.infrastructure.ai_client.fake import FakeEmbedder, FakeKnowledgeClient
 from cv_service.infrastructure.bedrock.client import BedrockLLMClient
-from cv_service.infrastructure.bedrock.fake import FakeLLMClient
-from cv_service.infrastructure.jev.client import JevGuardClient
-from cv_service.infrastructure.jev.fake import FakeGuardClient
+from cv_service.infrastructure.bedrock.fake import FakeGuardClient, FakeLLMClient
 from cv_service.infrastructure.postgres.memory_repositories import InMemoryStore
 from cv_service.infrastructure.taxonomy.skills import SkillTaxonomy
 
@@ -507,55 +505,6 @@ def test_code_guard_catches_technical_unit_metrics(taxonomy: SkillTaxonomy) -> N
     )
     status = check_draft_code_guard(draft, allowed_skill_ids={"python"}, taxonomy=taxonomy)
     assert status == SuggestionGuardStatus.DOWNGRADED_METRICS
-
-
-async def test_jev_guard_client_fails_closed_on_missing_or_incomplete_answers() -> None:
-    class Answer:
-        def __init__(self, noul: object) -> None:
-            self.noul = noul
-
-    class Response:
-        nouls = {
-            "item-1": Answer(None),  # unusable value -> fail closed
-            # item-2 omitted -> fail closed
-            "item-3": Answer(0.1),  # low claim prob -> pass
-            "item-4": Answer(0.9),  # high claim prob -> fail
-        }
-
-    class FakeSdk:
-        calls = 0
-
-        async def system_one(self, *, state: object, questions: dict[str, object]) -> Response:
-            FakeSdk.calls += 1
-            assert set(questions) == {"item-1", "item-2", "item-3", "item-4"}
-            return Response()
-
-    client = JevGuardClient(
-        api_key="k", sdk_client=FakeSdk(), noul_factory=lambda instructions: instructions
-    )
-    verdicts = await client.check_role_claims(
-        [
-            RoleGuardItem(item_id=f"item-{i}", original_text="a", suggested_text="b")
-            for i in range(1, 5)
-        ]
-    )
-    by_id = {v.item_id: v.passed for v in verdicts}
-    assert by_id == {"item-1": False, "item-2": False, "item-3": True, "item-4": False}
-    assert FakeSdk.calls == 1
-
-
-async def test_jev_guard_client_sdk_error_is_external_service_error() -> None:
-    class BrokenSdk:
-        async def system_one(self, **kwargs: object) -> object:
-            raise RuntimeError("boom")
-
-    client = JevGuardClient(
-        api_key="k", sdk_client=BrokenSdk(), noul_factory=lambda instructions: instructions
-    )
-    with pytest.raises(ExternalServiceError):
-        await client.check_role_claims(
-            [RoleGuardItem(item_id="item-1", original_text="a", suggested_text="b")]
-        )
 
 
 async def test_suggest_drops_unrequested_and_duplicate_drafts(

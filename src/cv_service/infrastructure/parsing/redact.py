@@ -1,4 +1,4 @@
-"""PII redaction before passage storage and before sending text to Bedrock or Jev (NFR6)."""
+"""PII redaction before passage storage and before sending text to Bedrock (NFR6)."""
 
 from __future__ import annotations
 
