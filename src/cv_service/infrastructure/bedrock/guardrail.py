@@ -1,6 +1,6 @@
 """AWS Bedrock Guardrails (`ApplyGuardrail`) adapter for G2 CV output guard.
 
-Replaces Jev behind the existing `GuardClient` port (ADR-0006, Plan 042).
+Implements the `GuardClient` port (ADR-0006).
 Uses contextual grounding to verify that suggested CV rewrites do not inflate
 roles, titles, or responsibilities beyond original_text + evidence_quotes.
 Never logs CV text or PII.
@@ -31,7 +31,7 @@ class BedrockGuardrailClient:
     def __init__(
         self,
         *,
-        region_name: str = "ap-northeast-1",
+        region_name: str = "ap-southeast-2",
         guardrail_id: str,
         guardrail_version: str = "1",
         boto_client: Any | None = None,

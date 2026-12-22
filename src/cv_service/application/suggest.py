@@ -1,4 +1,4 @@
-"""SuggestImprovements 5-stage streaming pipeline (Plan 003: L4 Claude + Code Guard + G2 Jev)."""
+"""SuggestImprovements 5-stage streaming pipeline (L4 Claude + Code Guard + G2 Guardrail)."""
 
 from __future__ import annotations
 
@@ -236,7 +236,7 @@ class SuggestImprovementsUseCase:
             if code_violation is None:
                 survivors.append((idx, draft))
 
-        # ── Stage 4: G2 Jev Output Guard (1 call if survivors non-empty; 0 if empty)
+        # ── Stage 4: G2 Output Guard (1 call if survivors non-empty; 0 if empty)
         if survivors:
             guard_items = [
                 RoleGuardItem(

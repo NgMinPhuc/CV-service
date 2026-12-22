@@ -25,11 +25,10 @@ from cv_service.infrastructure.ai_client.fake import FakeEmbedder, FakeKnowledge
 from cv_service.infrastructure.ai_client.grpc_client import AiKnowledgeGrpcClient
 from cv_service.infrastructure.auth import IdentityJwksProvider, JwtVerifier
 from cv_service.infrastructure.bedrock.client import BedrockLLMClient
-from cv_service.infrastructure.bedrock.fake import FakeLLMClient
+from cv_service.infrastructure.bedrock.fake import FakeGuardClient, FakeLLMClient
 from cv_service.infrastructure.bedrock.guardrail import BedrockGuardrailClient
 from cv_service.infrastructure.config import Settings
 from cv_service.infrastructure.crypto import AesGcmEncryptor
-from cv_service.infrastructure.jev.fake import FakeGuardClient
 from cv_service.infrastructure.logging import configure_logging
 from cv_service.infrastructure.postgres.migrations import run_migrations
 from cv_service.infrastructure.postgres.repositories import PostgresStore

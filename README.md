@@ -1,55 +1,32 @@
 # CV-service
 
-Python 3.11 gRPC microservice (`cv.CvService` on `:8104`) for the AI Technical Interview platform (ADR-0002, ADR-0006, RAG Design §5–6).
+Python 3.11 gRPC microservice (`cv.CvService`, `:8104`) for CV/JD parsing, skill extraction, candidate profiles, interview evidence storage, and grounded CV suggestions (`SuggestImprovements`).
 
-## Capabilities
-- **CV & JD Ingestion**: Parses PDF (`pypdf`), DOCX (`python-docx`), and plain text with size limits, heading-based section splitting, bullet-merged passage extraction, and PII redaction (`redact_pii`).
-- **Deterministic Skill Extraction**: Matches 208 canonical skills and aliases from `taxonomy/skills.yaml` (handling `C++`, `C#`, `Node.js`, `.NET`, `CI/CD`), computes JD skill weights (required `1.0`, preferred/nice-to-have `0.5`), and infers seniority level (`JUNIOR` / `MID` / `SENIOR`).
-- **Passage Embeddings**: Calls AI-service `KnowledgeService.EmbedTexts` once per CV upload (forwarding caller JWT); supports `AI_FAKE=1` deterministic embeddings for local dev/tests.
-- **Candidate Profiles & Evidence**: Computes `CandidateProfile` (`gap_skill_ids = JD - CV`) and stores idempotent `PushSessionEvidence` per `session_id`.
-- **Grounded CV Suggestions (`SuggestImprovements`)**: Server-streaming 5-stage pipeline:
-  1. `GAP_ANALYSIS` (code)
-  2. L4 Claude via AWS Bedrock Converse (1 JSON-schema call, redacted input, token/cost logging & cost cap)
-  3. Code Guard (skill subset ⊆ CV ∪ `covered`, metrics subset ⊆ original)
-  4. G2 Jev `noul` output guard (1 batched call for surviving drafts; skipped if 0 survive)
-  5. Downgrade violating drafts + missing skills to `STUDY_RECOMMENDATION` with chunks from AI `GetSkillChunks`, persist, and stream.
-- **Security & Privacy (NFR5 / NFR6)**: AES-256-GCM encryption at rest, JWT RS256 verification via Identity `GetJwks` with key caching, cascading `DeleteCv`, and idempotent `PurgeUser`.
+Docs: [docs overview](../docs/01-docs/README.md) · [ADR-0002](../docs/01-docs/4-adr/ADR-0002-four-microservices.md) · [LLM_CALLS.md](../docs/01-docs/3-ai/LLM_CALLS.md) · [RAG_DESIGN.md](../docs/01-docs/3-ai/RAG_DESIGN.md)
 
-## Quick Start
+## Run & Test
+
 ```bash
-uv venv --python 3.11 .venv
-uv pip install --python .venv/bin/python -e ".[dev]"
-
-# Sync protos & taxonomy from Interview-proto and regenerate stubs
-./scripts/sync-proto.sh <40-char-sha>
-buf generate proto/shared
-
-# Run checks
-.venv/bin/ruff check .
-.venv/bin/mypy src
-.venv/bin/pytest -q
+uv venv --python 3.11 .venv && uv pip install --python .venv/bin/python -e ".[dev]"
+./scripts/sync-proto.sh <40-char-sha> && buf generate proto/shared
+.venv/bin/ruff check . && .venv/bin/mypy src && .venv/bin/pytest -q   # set TEST_DATABASE_URL for DB tests
 ```
 
-## Environment Variables
-| Variable | Default | Description |
-|---|---|---|
-| `GRPC_PORT` | `8104` | gRPC listen port |
-| `DATABASE_URL` | `postgresql://cv_app:dev_cv_pw@localhost:5432/cv` | PostgreSQL + pgvector DSN |
-| `IDENTITY_GRPC_ADDR` | `localhost:8101` | Identity-service gRPC address for `GetJwks` |
-| `AI_GRPC_ADDR` | `localhost:8103` | AI-service gRPC address for `EmbedTexts` & `GetSkillChunks` |
-| `SKILLS_TAXONOMY_PATH` | `taxonomy/skills.yaml` | Path to canonical skills taxonomy |
-| `CV_ENCRYPTION_KEY` (alias `CV_ENC_KEY`) | dev 32-byte key | AES-256-GCM key (32 UTF-8 bytes, 64 hex, or base64) |
-| `AWS_REGION` | `ap-northeast-1` | AWS Bedrock region |
-| `BEDROCK_MODEL_ID` | `anthropic.claude-haiku-5-5` | Bedrock Claude model ID for L4 (Claude Haiku 5.5; use an inference profile ID if the region requires one) |
-| `LLM_INPUT_PRICE_PER_1K_USD` / `LLM_OUTPUT_PRICE_PER_1K_USD` | `0.0001` / `0.0005` | Per-1K-token prices used for cost tracking (Haiku 5.5 list price; set Bedrock prices here) |
-| `LLM_MAX_COST_USD` | `0.25` | Per-request L4 cost cap |
-| `JEV_API_KEY` / `JEV_API_URL` | `""` | Jev G2 guard API key / optional SDK `base_url` (via `typesafe-sdk`; adapter not yet verified against real Jev) |
-| `LLM_DAILY_BUDGET_USD` | `5.0` | Env-level daily L4 spend cap (UTC day). Each request first reserves `LLM_MAX_COST_USD` atomically in `llm_usage` (advisory lock), then settles to actual cost; over cap -> `RESOURCE_EXHAUSTED`. `0` disables |
-| `SUGGEST_DAILY_LIMIT_PER_USER` | `10` | Max `SuggestImprovements` L4 calls per user per UTC day (`0` disables). `PurgeUser` anonymizes ledger rows (`user_id='purged'`) so the daily spend stays correct |
-| `AI_FAKE` / `LLM_FAKE` / `GUARD_FAKE` | `false` | Enable deterministic fakes for local dev/testing |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | `""` | OTLP gRPC collector endpoint |
-| `OTEL_SERVICE_NAME` | `cv-service` | OpenTelemetry service name |
+## Key Environment Variables
 
-## Access control
-- `PushSessionEvidence`: **SERVICE role only** (Interview-service); user and ADMIN tokens get `PERMISSION_DENIED`.
-- `GetProfile`: owner or SERVICE. `PurgeUser`: SERVICE or ADMIN. ADMIN cannot read other users' data.
+Defaults work for local dev; see `src/cv_service/infrastructure/config.py` for the full list.
+
+| Variable | Notes |
+|---|---|
+| `DATABASE_URL` | PostgreSQL + pgvector DSN |
+| `IDENTITY_GRPC_ADDR` / `AI_GRPC_ADDR` | Upstream gRPC addresses (defaults `localhost:8101` / `localhost:8103`) |
+| `CV_ENCRYPTION_KEY` (alias `CV_ENC_KEY`) | 32-byte AES-256-GCM key (required in prod) |
+| `AWS_REGION` | `ap-southeast-2` (Sydney; `au.`/`apac.`/`global.` profiles only) |
+| `CLAUDE_FAST_MODEL_ID` (alias `BEDROCK_MODEL_ID`) | Bedrock L4 model (default `global.anthropic.claude-haiku-4-5-20251001-v1:0`) |
+| `BEDROCK_GUARDRAIL_ID` / `BEDROCK_GUARDRAIL_VERSION` | AWS Bedrock Guardrails for G2 output guard |
+| `LLM_MAX_COST_USD` / `LLM_DAILY_BUDGET_USD` / `SUGGEST_DAILY_LIMIT_PER_USER` | L4 spend caps (`0.25` / `5.0` / `10`) |
+| `AI_FAKE` / `LLM_FAKE` / `GUARD_FAKE` | Set `true` for offline local dev |
+
+## Access Control
+
+- `PushSessionEvidence`: `SERVICE` only. `GetProfile`: owner or `SERVICE`. `PurgeUser`: `SERVICE` or `ADMIN`.
