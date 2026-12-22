@@ -309,10 +309,7 @@ class SuggestImprovementsUseCase:
                         section=draft.section,
                         original_text=draft.original_text,
                         suggested_text="",
-                        rationale=(
-                            f"Downgraded ({resolved_status.value}): review grounded study "
-                            f"materials for {draft.skill_id} before updating your CV."
-                        ),
+                        rationale=_downgraded_rationale(resolved_status, draft.skill_id),
                         evidence_quotes=list(draft.evidence_quotes),
                         study_materials=list(chunks_by_skill.get(draft.skill_id, [])),
                         guard_status=resolved_status,
@@ -441,6 +438,24 @@ class SuggestImprovementsUseCase:
                 extra={"reservation_id": reservation_id, "cost_usd": cost},
                 exc_info=True,
             )
+
+
+def _downgraded_rationale(status: SuggestionGuardStatus, skill_id: str) -> str:
+    """Return a plain candidate-facing rationale for a downgraded rewrite."""
+    if status == SuggestionGuardStatus.DOWNGRADED_METRICS:
+        return (
+            "This rewrite added numbers not in your CV, so it is not shown. "
+            f"Review these materials on {skill_id} first."
+        )
+    if status == SuggestionGuardStatus.DOWNGRADED_HALLUCINATION:
+        return (
+            "This rewrite mentioned skills not in your CV, so it is not shown. "
+            f"Review these materials on {skill_id} first."
+        )
+    return (
+        "We could not confirm this rewrite against your CV, so it is not shown. "
+        f"Review these materials on {skill_id} first."
+    )
 
 
 def _select_best_passage(

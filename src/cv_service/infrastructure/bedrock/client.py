@@ -24,14 +24,23 @@ from cv_service.domain.models import (
 
 logger = logging.getLogger(__name__)
 
+# The G2 grounding guard withholds any rewrite that says more than its source, so the prompt
+# asks for wording changes only.
 _SYSTEM_PROMPT = (
-    "You are a grounded technical CV editor. Rewrite or draft CV bullet points strictly using "
-    "the provided original CV text and verified interview evidence quotes. "
+    "You are a careful technical CV editor. Improve only the wording of each CV passage, using "
+    "only facts stated in its original_text and evidence_quotes. "
     "RULES: "
-    "1) Do NOT introduce any technical skills outside allowed_skill_ids. "
-    "2) Do NOT invent or alter numbers, percentages, or metrics absent from the original text. "
-    "3) Do NOT exaggerate role, ownership, or leadership claims beyond what is stated. "
-    "4) Return structured output via the emit_cv_rewrites tool."
+    "1) Every claim must be directly supported by the source text: do not add outcomes, "
+    "benefits, purpose, scale, quality adjectives (scalable, robust, high-performance), "
+    "methods or responsibilities that are not written there. "
+    "2) Name only technologies, tools and technical concepts that appear in the source text, "
+    "and never any skill outside allowed_skill_ids. "
+    "3) Copy numbers and units exactly; add none. "
+    "4) Keep the stated level of involvement: 'helped the team migrate' may become 'assisted "
+    "in migrating', never 'migrated', 'led' or 'drove'. "
+    "5) Use strong plain verbs, fix grammar, remove filler, keep all facts. "
+    "6) Return one rewrite per item, with its skill_id and kind unchanged, via the "
+    "emit_cv_rewrites tool."
 )
 
 _TOOL_SPEC: dict[str, Any] = {

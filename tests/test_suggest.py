@@ -239,10 +239,16 @@ async def test_suggest_code_guard_downgrades_all_skips_g2(
     assert by_skill["python"].guard_status == SuggestionGuardStatus.DOWNGRADED_HALLUCINATION
     assert by_skill["python"].kind == SuggestionKind.STUDY_RECOMMENDATION
     assert len(by_skill["python"].study_materials) > 0
+    assert "DOWNGRADED_" not in by_skill["python"].rationale
+    assert "skills not in your CV" in by_skill["python"].rationale
+    assert "python" in by_skill["python"].rationale
 
     assert by_skill["redis"].guard_status == SuggestionGuardStatus.DOWNGRADED_METRICS
     assert by_skill["redis"].kind == SuggestionKind.STUDY_RECOMMENDATION
     assert len(by_skill["redis"].study_materials) > 0
+    assert "DOWNGRADED_" not in by_skill["redis"].rationale
+    assert "numbers not in your CV" in by_skill["redis"].rationale
+    assert "redis" in by_skill["redis"].rationale
 
 
 async def test_suggest_g2_downgrades_role_claim(
@@ -303,6 +309,9 @@ async def test_suggest_g2_downgrades_role_claim(
     assert by_skill["python"].guard_status == SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM
     assert by_skill["python"].kind == SuggestionKind.STUDY_RECOMMENDATION
     assert len(by_skill["python"].study_materials) > 0
+    assert "DOWNGRADED_" not in by_skill["python"].rationale
+    assert "could not confirm this rewrite against your CV" in by_skill["python"].rationale
+    assert "python" in by_skill["python"].rationale
     assert by_skill["redis"].guard_status == SuggestionGuardStatus.PASSED
 
 
