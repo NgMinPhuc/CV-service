@@ -691,16 +691,27 @@ async def test_concurrent_requests_cannot_exceed_user_limit(
 ) -> None:
     import asyncio
 
-    cv_id, jd_id = await _seed_cv_jd_evidence(memory_store, taxonomy, user_a_auth)
+    cv_id, _ = await _seed_cv_jd_evidence(memory_store, taxonomy, user_a_auth)
+    jd_ids = [
+        (
+            await CreateJdUseCase(jd_repo=memory_store, taxonomy=taxonomy).execute(
+                auth=user_a_auth,
+                title=f"Backend Engineer {i}",
+                raw_text="Requirements: Python, Redis, Kubernetes.",
+                target_level=SkillLevel.MID,
+            )
+        ).jd_id
+        for i in range(10)
+    ]
 
     llm = _SlowLLM()
     uc = _usage_uc(memory_store, taxonomy, llm, daily_limit_per_user=3)
 
-    async def run() -> None:
-        async for _ in uc.execute(auth=user_a_auth, cv_id=cv_id, jd_id=jd_id):
+    async def run(target_jd_id: str) -> None:
+        async for _ in uc.execute(auth=user_a_auth, cv_id=cv_id, jd_id=target_jd_id):
             pass
 
-    results = await asyncio.gather(*[run() for _ in range(10)], return_exceptions=True)
+    results = await asyncio.gather(*[run(jid) for jid in jd_ids], return_exceptions=True)
     assert sum(1 for r in results if r is None) == 3
     assert sum(1 for r in results if isinstance(r, BudgetExceededError)) == 7
     assert llm.call_count == 3
@@ -713,16 +724,27 @@ async def test_concurrent_requests_cannot_exceed_daily_budget(
 ) -> None:
     import asyncio
 
-    cv_id, jd_id = await _seed_cv_jd_evidence(memory_store, taxonomy, user_a_auth)
+    cv_id, _ = await _seed_cv_jd_evidence(memory_store, taxonomy, user_a_auth)
+    jd_ids = [
+        (
+            await CreateJdUseCase(jd_repo=memory_store, taxonomy=taxonomy).execute(
+                auth=user_a_auth,
+                title=f"Backend Engineer {i}",
+                raw_text="Requirements: Python, Redis, Kubernetes.",
+                target_level=SkillLevel.MID,
+            )
+        ).jd_id
+        for i in range(6)
+    ]
     llm = _SlowLLM()
     # reserve 0.4 per call, budget 1.0 -> only 2 reservations fit at once
     uc = _usage_uc(memory_store, taxonomy, llm, daily_budget_usd=1.0, reserve_cost_usd=0.4)
 
-    async def run() -> None:
-        async for _ in uc.execute(auth=user_a_auth, cv_id=cv_id, jd_id=jd_id):
+    async def run(target_jd_id: str) -> None:
+        async for _ in uc.execute(auth=user_a_auth, cv_id=cv_id, jd_id=target_jd_id):
             pass
 
-    results = await asyncio.gather(*[run() for _ in range(6)], return_exceptions=True)
+    results = await asyncio.gather(*[run(jid) for jid in jd_ids], return_exceptions=True)
     assert sum(1 for r in results if r is None) == 2
 
 

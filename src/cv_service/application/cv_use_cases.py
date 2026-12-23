@@ -24,6 +24,8 @@ from cv_service.infrastructure.taxonomy.skills import SkillTaxonomy
 
 logger = logging.getLogger(__name__)
 
+_MAX_LABEL_CHARS = 200
+
 
 class UploadCvUseCase:
     def __init__(
@@ -50,6 +52,9 @@ class UploadCvUseCase:
         raw_text: str,
         label: str,
     ) -> CvRecord:
+        cleaned_label = label.strip()
+        if len(cleaned_label) > _MAX_LABEL_CHARS:
+            raise InvalidInputError(f"CV label must not exceed {_MAX_LABEL_CHARS} characters")
         cv_id = str(uuid.uuid4())
 
         def _parse_and_redact() -> tuple[str, dict[str, str], list[CvPassage], list[str]]:
@@ -98,7 +103,7 @@ class UploadCvUseCase:
         record = CvRecord(
             cv_id=cv_id,
             user_id=auth.user_id,
-            label=label.strip() or f"CV ({file_format.value})",
+            label=cleaned_label or f"CV ({file_format.value})",
             file_format=file_format,
             raw_file_bytes=file_content if file_content else None,
             extracted_text=extracted_text,

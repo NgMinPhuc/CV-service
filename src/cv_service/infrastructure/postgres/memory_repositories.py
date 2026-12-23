@@ -6,7 +6,7 @@ import asyncio
 from dataclasses import replace
 from datetime import date
 
-from cv_service.domain.errors import BudgetExceededError
+from cv_service.domain.errors import BudgetExceededError, NotFoundError, PreconditionFailedError
 from cv_service.domain.models import (
     CandidateProfile,
     CvPassage,
@@ -41,8 +41,14 @@ class InMemoryStore:
         self._usage: dict[int, tuple[date, str, float, int]] = {}
         self._usage_seq = 0
         self._usage_lock = asyncio.Lock()
+        self._purged_users: set[str] = set()
+
+    def _check_not_purged(self, user_id: str) -> None:
+        if user_id in self._purged_users:
+            raise PreconditionFailedError("User account has been deleted")
 
     async def save_cv(self, record: CvRecord) -> None:
+        self._check_not_purged(record.user_id)
         file_enc = (
             self._encryptor.encrypt_bytes(record.raw_file_bytes)
             if record.raw_file_bytes is not None
@@ -120,6 +126,7 @@ class InMemoryStore:
         return True
 
     async def save_jd(self, record: JdRecord) -> None:
+        self._check_not_purged(record.user_id)
         self._jds[record.jd_id] = record
 
     async def get_jd(self, jd_id: str) -> JdRecord | None:
@@ -151,6 +158,7 @@ class InMemoryStore:
         return page, next_token, total_size
 
     async def upsert_profile(self, profile: CandidateProfile) -> None:
+        self._check_not_purged(profile.user_id)
         self._profiles[(profile.cv_id, profile.jd_id)] = profile
 
     async def replace_session_evidence(
@@ -162,6 +170,7 @@ class InMemoryStore:
         jd_id: str,
         evidences: list[NuggetEvidence],
     ) -> int:
+        self._check_not_purged(user_id)
         self._evidences[(user_id, session_id)] = (cv_id, jd_id, list(evidences))
         return len(evidences)
 
@@ -190,6 +199,11 @@ class InMemoryStore:
         session_id: str,
         suggestions: list[CvSuggestion],
     ) -> None:
+        self._check_not_purged(user_id)
+        if cv_id not in self._cvs:
+            raise NotFoundError("CV not found")
+        if jd_id not in self._jds:
+            raise NotFoundError("JD not found")
         for sug in suggestions:
             self._suggestions.append((user_id, cv_id, jd_id, session_id, sug))
 
@@ -229,6 +243,7 @@ class InMemoryStore:
         )
 
     async def purge_user(self, user_id: str) -> PurgeResult:
+        self._purged_users.add(user_id)
         # Anonymize (not delete) so the global daily spend stays correct; see Postgres store.
         self._usage = {
             k: (v[0], "purged" if v[1] == user_id else v[1], v[2], v[3])

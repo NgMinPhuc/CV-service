@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 from datetime import UTC, datetime
@@ -9,6 +10,7 @@ from datetime import UTC, datetime
 import psycopg
 import pytest
 
+from cv_service.domain.errors import PreconditionFailedError
 from cv_service.domain.models import (
     CandidateProfile,
     CvFileFormat,
@@ -85,14 +87,14 @@ async def test_postgres_migrations_and_full_repository_lifecycle() -> None:
             await psycopg.AsyncConnection.connect(TEST_DB_URL) as raw_conn,
             raw_conn.cursor() as cur,
         ):
-                await cur.execute(
-                    "SELECT extracted_text_enc, file_content_enc FROM cvs WHERE id = %s",
-                    (cv_id,),
-                )
-                row = await cur.fetchone()
-                assert row is not None
-                assert secret_phrase.encode("utf-8") not in bytes(row[0])
-                assert b"fake-secret-bytes" not in bytes(row[1])
+            await cur.execute(
+                "SELECT extracted_text_enc, file_content_enc FROM cvs WHERE id = %s",
+                (cv_id,),
+            )
+            row = await cur.fetchone()
+            assert row is not None
+            assert secret_phrase.encode("utf-8") not in bytes(row[0])
+            assert b"fake-secret-bytes" not in bytes(row[1])
 
         loaded_cv = await store.get_cv(cv_id)
         assert loaded_cv is not None
@@ -193,16 +195,22 @@ async def test_postgres_migrations_and_full_repository_lifecycle() -> None:
         today = datetime.now(UTC).date()
         before = await store.get_daily_usage(day=today, user_id=user_id)
         rid = await store.reserve(
-            day=today, user_id=user_id, estimate_usd=0.5,
-            daily_budget_usd=0, daily_limit_per_user=0,
+            day=today,
+            user_id=user_id,
+            estimate_usd=0.5,
+            daily_budget_usd=0,
+            daily_limit_per_user=0,
         )
         await store.finalize(rid, cost_usd=0.2, tokens=100)
         after = await store.get_daily_usage(day=today, user_id=user_id)
         assert after.user_requests == before.user_requests + 1
         assert after.total_cost_usd == pytest.approx(before.total_cost_usd + 0.2)
         rid2 = await store.reserve(
-            day=today, user_id=user_id, estimate_usd=0.1,
-            daily_budget_usd=0, daily_limit_per_user=0,
+            day=today,
+            user_id=user_id,
+            estimate_usd=0.1,
+            daily_budget_usd=0,
+            daily_limit_per_user=0,
         )
         await store.release(rid2)
         assert (await store.get_daily_usage(day=today, user_id=user_id)).user_requests == (
@@ -213,8 +221,11 @@ async def test_postgres_migrations_and_full_repository_lifecycle() -> None:
         results = await asyncio.gather(
             *[
                 store.reserve(
-                    day=today, user_id=user_id, estimate_usd=0.0,
-                    daily_budget_usd=0, daily_limit_per_user=limit,
+                    day=today,
+                    user_id=user_id,
+                    estimate_usd=0.0,
+                    daily_budget_usd=0,
+                    daily_limit_per_user=limit,
                 )
                 for _ in range(10)
             ],
@@ -237,5 +248,46 @@ async def test_postgres_migrations_and_full_repository_lifecycle() -> None:
         assert gone.user_requests == 0  # anonymized to 'purged', spend stays in the total
         purged = await store.get_daily_usage(day=today, user_id="purged")
         assert purged.user_requests >= 1
+    finally:
+        await store.close()
+
+
+async def test_postgres_purged_user_cannot_write_until_the_mark_expires() -> None:
+    await run_migrations(TEST_DB_URL, MIGRATIONS_DIR)
+    store = PostgresStore(TEST_DB_URL, AesGcmEncryptor("dev-insecure-32-byte-key-replace"))
+    await store.open()
+    user_id = f"pg-user-{uuid.uuid4()}"
+
+    def new_jd() -> JdRecord:
+        return JdRecord(
+            jd_id=str(uuid.uuid4()),
+            user_id=user_id,
+            title="Engineer",
+            raw_text="Requires Python.",
+            target_level=SkillLevel.MID,
+            extracted_skills=[],
+            created_at=datetime.now(UTC),
+        )
+
+    try:
+        # A write running at the same time as the purge is either deleted by it or refused.
+        await asyncio.gather(
+            store.save_jd(new_jd()),
+            store.purge_user(user_id),
+            store.save_jd(new_jd()),
+            return_exceptions=True,
+        )
+        async with await psycopg.AsyncConnection.connect(TEST_DB_URL, autocommit=True) as conn:
+            cur = await conn.execute("SELECT count(*) FROM jds WHERE user_id = %s", (user_id,))
+            assert await cur.fetchone() == (0,)
+            with pytest.raises(PreconditionFailedError):
+                await store.save_jd(new_jd())
+
+            await conn.execute(
+                "UPDATE purged_users SET purged_at = NOW() - INTERVAL '2 hours' WHERE user_id = %s",
+                (user_id,),
+            )
+        await store.save_jd(new_jd())
+        await store.purge_user(user_id)
     finally:
         await store.close()

@@ -17,13 +17,16 @@ from cv_service.domain.errors import (
     NotFoundError,
     PaidExternalServiceError,
     PermissionDeniedError,
+    PreconditionFailedError,
 )
 from cv_service.domain.models import (
     AuthContext,
     ChunkRef,
     CvPassage,
     CvPassageType,
+    CvRecord,
     CvSuggestion,
+    JdRecord,
     LLMRewriteResult,
     NuggetLabel,
     RewriteCandidateRequest,
@@ -83,6 +86,7 @@ class SuggestImprovementsUseCase:
         self._knowledge_client = knowledge_client
         self._taxonomy = taxonomy
         self._study_chunks_per_skill = study_chunks_per_skill
+        self._in_flight: set[tuple[str, str, str]] = set()
 
     async def execute(
         self,
@@ -105,6 +109,29 @@ class SuggestImprovementsUseCase:
         if not auth.is_service and (cv.user_id != auth.user_id or jd.user_id != auth.user_id):
             raise PermissionDeniedError("Caller does not own the requested CV or JD")
 
+        lock_key = (cv.user_id, cv.cv_id, jd.jd_id)
+        if lock_key in self._in_flight:
+            raise PreconditionFailedError("suggestions are already being prepared")
+        self._in_flight.add(lock_key)
+        try:
+            async for event in self._execute_locked(
+                auth=auth,
+                cv=cv,
+                jd=jd,
+                session_id=session_id,
+            ):
+                yield event
+        finally:
+            self._in_flight.discard(lock_key)
+
+    async def _execute_locked(
+        self,
+        *,
+        auth: AuthContext,
+        cv: CvRecord,
+        jd: JdRecord,
+        session_id: str,
+    ) -> AsyncIterator[SuggestionStreamEvent]:
         # ── Stage 1: Gap Analysis (pure code) ─────────────────────────────────
         header_name = detect_header_name(cv.extracted_text) if cv.extracted_text else None
         extra_names = [header_name] if header_name else None
@@ -187,9 +214,25 @@ class SuggestImprovementsUseCase:
         )
         yield SuggestionStreamEvent(stage=SuggestionStage.GAP_ANALYSIS)
 
+        # Fetch study material chunks before the paid L4 call so an AI-service failure
+        # cannot waste a paid LLM call or lose its result.
+        candidate_study_skills = sorted(
+            set(missing_skill_ids) | {req.skill_id for req in rewrite_requests}
+        )
+        chunks_by_skill: dict[str, list[ChunkRef]] = {}
+        if candidate_study_skills:
+            chunks_by_skill = await self._knowledge_client.get_skill_chunks(
+                candidate_study_skills,
+                limit_per_skill=self._study_chunks_per_skill,
+                auth_token=auth.raw_token,
+            )
+
         # ── Stage 2: L4 Claude (strictly 1 call if rewrite_requests non-empty) ─
         drafts: list[RewriteDraft] = []
         if rewrite_requests:
+            # Re-verify the CV still exists before making the paid LLM call.
+            if await self._cv_repo.get_cv(cv.cv_id) is None:
+                raise NotFoundError("CV not found")
             llm_result = await self._call_llm_with_budget(
                 user_id=cv.user_id,
                 rewrite_requests=rewrite_requests,
@@ -245,6 +288,7 @@ class SuggestImprovementsUseCase:
                 survivors.append((idx, draft))
 
         # ── Stage 4: G2 Output Guard (1 call if survivors non-empty; 0 if empty)
+        guard_unavailable = False
         if survivors:
             guard_items = [
                 RoleGuardItem(
@@ -260,7 +304,9 @@ class SuggestImprovementsUseCase:
             try:
                 verdicts = await self._guard_client.check_role_claims(guard_items)
             except ExternalServiceError:
-                # Fail closed without aborting: survivors are downgraded to study material.
+                # Fail closed without aborting: survivors are downgraded to study material
+                # with a clear message that the safety check service was unavailable.
+                guard_unavailable = True
                 logger.warning(
                     "suggest_g2_guard_unavailable",
                     extra={"cv_id": cv.cv_id, "jd_id": jd.jd_id, "item_count": len(guard_items)},
@@ -277,21 +323,6 @@ class SuggestImprovementsUseCase:
                 evaluated[idx] = (draft, status)
 
         # ── Stage 5: Downgrade + Study Materials + Persist + Stream ───────────
-        study_skill_ids_needed: list[str] = []
-        for draft, eval_status in evaluated:
-            if eval_status != SuggestionGuardStatus.PASSED:
-                study_skill_ids_needed.append(draft.skill_id)
-        study_skill_ids_needed.extend(missing_skill_ids)
-        unique_study_skills = sorted(set(study_skill_ids_needed))
-
-        chunks_by_skill: dict[str, list[ChunkRef]] = {}
-        if unique_study_skills:
-            chunks_by_skill = await self._knowledge_client.get_skill_chunks(
-                unique_study_skills,
-                limit_per_skill=self._study_chunks_per_skill,
-                auth_token=auth.raw_token,
-            )
-
         final_suggestions: list[CvSuggestion] = []
         for draft, guard_status in evaluated:
             resolved_status = guard_status or SuggestionGuardStatus.PASSED
@@ -319,7 +350,14 @@ class SuggestImprovementsUseCase:
                         section=draft.section,
                         original_text=draft.original_text,
                         suggested_text="",
-                        rationale=_downgraded_rationale(resolved_status, draft.skill_id),
+                        rationale=_downgraded_rationale(
+                            resolved_status,
+                            draft.skill_id,
+                            guard_unavailable=(
+                                guard_unavailable
+                                and resolved_status == SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM
+                            ),
+                        ),
                         evidence_quotes=list(draft.evidence_quotes),
                         study_materials=list(chunks_by_skill.get(draft.skill_id, [])),
                         guard_status=resolved_status,
@@ -454,8 +492,19 @@ class SuggestImprovementsUseCase:
             )
 
 
-def _downgraded_rationale(status: SuggestionGuardStatus, skill_id: str) -> str:
+def _downgraded_rationale(
+    status: SuggestionGuardStatus,
+    skill_id: str,
+    *,
+    guard_unavailable: bool = False,
+) -> str:
     """Return a plain candidate-facing rationale for a downgraded rewrite."""
+    if guard_unavailable:
+        return (
+            "The safety check service is temporarily unavailable, so this rewrite could not "
+            "be verified and is not shown. Please try again later, or review these materials "
+            f"on {skill_id}."
+        )
     if status == SuggestionGuardStatus.DOWNGRADED_METRICS:
         return (
             "This rewrite added numbers not in your CV, so it is not shown. "
