@@ -1,4 +1,4 @@
-"""Tests for skills taxonomy (208 skills), tricky aliases, JD weights, and level inference."""
+"""Tests for skills taxonomy (225 skills), tricky aliases, JD weights, and level inference."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from cv_service.domain.models import SkillLevel
 from cv_service.infrastructure.taxonomy.skills import SkillEntry, SkillTaxonomy
 
 
-def test_taxonomy_loads_208_skills(taxonomy: SkillTaxonomy) -> None:
-    assert len(taxonomy) == 208
+def test_taxonomy_loads_225_skills(taxonomy: SkillTaxonomy) -> None:
+    assert len(taxonomy) == 225
 
 
 def test_tricky_special_char_aliases(taxonomy: SkillTaxonomy) -> None:
