@@ -1,4 +1,4 @@
-"""Skill taxonomy matching (208 skills + aliases), JD skill weighting, and level inference."""
+"""Skill taxonomy matching (225 skills + aliases), JD skill weighting, and level inference."""
 
 from __future__ import annotations
 
@@ -76,6 +76,9 @@ _AMBIGUOUS_SURFACE_TERMS: dict[str, frozenset[str]] = {
     "backbone": frozenset({"backbone"}),
     "beam": frozenset({"beam"}),
     "ray": frozenset({"ray"}),
+    "c": frozenset({"c"}),
+    "helm": frozenset({"helm"}),
+    "llm": frozenset({"rag"}),
 }
 
 _COMPETENCE_BEFORE_RE = re.compile(
@@ -96,6 +99,9 @@ _VERSION_AFTER_RE = re.compile(r"^\s+[1-9]\d?(?:\.\d+)*\b")
 _GENERAL_CATEGORIES: frozenset[str] = frozenset({"fundamentals", "testing", "security"})
 _SPACED_SINGLE_LETTER_BEFORE_RE = re.compile(r"(?:^|\s)[^\W\d_]\s+$", re.UNICODE)
 _SPACED_SINGLE_LETTER_AFTER_RE = re.compile(r"^\s+[^\W\d_](?:\s|$)", re.UNICODE)
+# A middle initial, as in "John C. Smith".
+_NAME_BEFORE_RE = re.compile(r"\b[A-Z][a-z]+ $")
+_NAME_AFTER_RE = re.compile(r"^\. [A-Z][a-z]+\b")
 _SENTENCE_START_SKILL_RE = re.compile(r"(?:^|[\n.!?:•*▪◦–—|(/])\s*$")
 _BULLET_STRIP_RE = re.compile(r"^[\s\-*•▪◦–—]+|[\s:;,.]+$")
 
@@ -189,6 +195,29 @@ _PROSE_REJECT_RULES: dict[str, _ProseRejectRule] = {
         ),
     ),
 }
+
+_PROSE_REJECT_RULES["c"] = _ProseRejectRule(
+    term="c",
+    before=re.compile(
+        r"(?i)\b(?:nhóm|group|team|vitamin|class|type|grade|category|series|plan|option|part|"
+        r"section|level|hepatitis|usb|appendix|phase|objective)\s+$|(?:\w&|['’.$°])\s*$"
+    ),
+    after=re.compile(
+        r"(?i)^(?:&\w|\s*(?:suite\b|level\b|corp\b|\.\s?[a-z]\.)|['’]"
+        # An author's initial ("C. Rott, et al.") or a letter-spaced heading ("C AT I O N").
+        r"|(?-i:\.\s?[A-Z][a-z]+,|\s[A-Z]{1,2}\s[A-Z]\b))"
+    ),
+)
+_PROSE_REJECT_RULES["helm"] = _ProseRejectRule(
+    term="helm",
+    before=re.compile(r"(?i)\b(?:at|take|took|taking|takes)\s+(?:the\s+)?$"),
+    after=re.compile(r"(?i)^\s+of\b"),
+)
+_PROSE_REJECT_RULES["llm"] = _ProseRejectRule(
+    term="rag",
+    before=re.compile(r"(?i)\bred\s+$"),
+    after=re.compile(r"(?i)^\s+(?:status|ratings?|reports?)\b"),
+)
 
 _LIST_ADJACENT_BEFORE_RE = re.compile(r"[,/;|(][ \t]*$")
 _LIST_ADJACENT_AFTER_RE = re.compile(r"^[ \t]*[,/;|)]")
@@ -312,6 +341,9 @@ def _is_prose_false_positive(skill_id: str, text: str, match: re.Match[str]) -> 
         and _SPACED_SINGLE_LETTER_BEFORE_RE.search(before)
         and _SPACED_SINGLE_LETTER_AFTER_RE.match(after)
     ):
+        return True
+
+    if len(token) == 1 and _NAME_BEFORE_RE.search(before) and _NAME_AFTER_RE.match(after):
         return True
 
     rule = _PROSE_REJECT_RULES.get(skill_id)
