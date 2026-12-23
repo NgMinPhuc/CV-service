@@ -321,7 +321,7 @@ async def test_postgres_sections_enc_backfill_and_fallback() -> None:
                         extracted_text_enc, sections_json, sections_enc,
                         extracted_skill_ids, created_at
                     )
-                    VALUES (%s, %s, %s, 'PLAIN_TEXT', NULL, %s, %s::jsonb, NULL, %s, NOW())
+                    VALUES (%s, %s, %s, 'TEXT', NULL, %s, %s::jsonb, NULL, %s, NOW())
                     """,
                     (
                         cv_id,
