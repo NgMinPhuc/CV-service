@@ -30,6 +30,16 @@ _ROLE_DATE_LINE_RE = re.compile(
 )
 _MAX_EMPLOYER_CHARS = 60
 _MAX_ROLE_LINE_CHARS = 90
+_PAGE_FOOTER_RE = re.compile(
+    r"(?i)^\s*(?:(?:page\s+)?\d{1,2}\s*(?:/|of)\s*\d{1,2}|"
+    r".{0,45}\bcurriculum\s+vitae\s+\d{1,2})\s*$"
+)
+
+
+def _strip_page_footers(text: str) -> str:
+    """Drop standalone page-number lines and CV footer lines before building passages."""
+    kept = [ln for ln in text.splitlines() if not _PAGE_FOOTER_RE.match(ln)]
+    return "\n".join(kept).strip()
 
 
 def _is_role_date_line(line: str) -> bool:
@@ -316,7 +326,7 @@ def extract_passages(
             chunks = [body]
 
         for chunk in chunks:
-            redacted = redact_pii(chunk, extra_names=extra_names)
+            redacted = _strip_page_footers(redact_pii(chunk, extra_names=extra_names))
             for part in _split_long_text(redacted):
                 if not part or len(part) < 10:
                     continue
@@ -335,7 +345,7 @@ def extract_passages(
 
     # Fallback: if no structured sections were found, split the redacted full text
     if not passages:
-        redacted_full = redact_pii(full_text, extra_names=extra_names)
+        redacted_full = _strip_page_footers(redact_pii(full_text, extra_names=extra_names))
         for part in _split_long_text(redacted_full):
             if not part:
                 continue

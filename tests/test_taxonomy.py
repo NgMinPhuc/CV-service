@@ -337,3 +337,108 @@ Our company builds distributed graph databases using Neo4j and Kafka.
     # Explicitly not required skill weighs least (below optional and company domain)
     assert by_id["nlp"] == 0.2
     assert skills[-1].skill_id == "nlp"
+
+
+def test_s7_jd_level_title_precedence_vietnamese_years_and_context(
+    taxonomy: SkillTaxonomy,
+) -> None:
+    # Title seniority wins over lower years
+    assert (
+        taxonomy.infer_jd_level(
+            title="Senior Platform Engineer",
+            raw_text="Requirements:\n- At least 3 years of experience with Python.",
+            requested_level=SkillLevel.UNSPECIFIED,
+        )
+        == SkillLevel.SENIOR
+    )
+    # Vietnamese years with "tối thiểu" / "ít nhất" / "từ"
+    assert (
+        taxonomy.infer_jd_level(
+            title="Backend Developer",
+            raw_text="Yêu cầu:\n- Ít nhất 6 năm kinh nghiệm lập trình Java.",
+            requested_level=SkillLevel.UNSPECIFIED,
+        )
+        == SkillLevel.SENIOR
+    )
+    assert (
+        taxonomy.infer_jd_level(
+            title="Software Engineer",
+            raw_text="Yêu cầu:\n- Từ 1 năm kinh nghiệm phát triển web.",
+            requested_level=SkillLevel.UNSPECIFIED,
+        )
+        == SkillLevel.JUNIOR
+    )
+    # Company age must not be treated as applicant years
+    assert (
+        taxonomy.infer_jd_level(
+            title="Fresher Engineer",
+            raw_text="Our company has 12 years of experience building cloud tools.",
+            requested_level=SkillLevel.UNSPECIFIED,
+        )
+        == SkillLevel.JUNIOR
+    )
+    # Seniority of other people ("mentored by a senior lead", "report to Director") does not count
+    assert (
+        taxonomy.infer_jd_level(
+            title="Software Developer",
+            raw_text=(
+                "Junior role. You will be mentored by a senior lead and report to the Director."
+            ),
+            requested_level=SkillLevel.UNSPECIFIED,
+        )
+        == SkillLevel.JUNIOR
+    )
+
+
+def test_m1_ambiguous_skills_require_technical_company(taxonomy: SkillTaxonomy) -> None:
+    # Punctuation-adjacent prose false positives must yield nothing
+    for prose in (
+        "Collaborate with internal (R&D) groups.",
+        "Available for spring/summer 2027 cohort.",
+        "We move fast, spark innovation across teams.",
+        "Helping creators express who they are online.",
+        "Lead the (Go To Market) launch strategy.",
+        "Payment rails for global transfers.",
+        "Family support through Maven and parental leave.",
+        "Attend monthly networking events.",
+    ):
+        assert taxonomy.extract_skill_ids(prose) == [], f"Unexpected match for: {prose}"
+
+    # Technical company (another skill or tech keyword) must still match
+    assert {"python", "r-lang", "sql"}.issubset(taxonomy.extract_skill_ids("Python, R, SQL"))
+    assert {"java", "spring"}.issubset(taxonomy.extract_skill_ids("Java/Spring backend"))
+    assert {"go", "java"}.issubset(taxonomy.extract_skill_ids("Go or Java services"))
+
+
+def test_m9_benefits_section_clause_optional_and_not_required_forms(
+    taxonomy: SkillTaxonomy,
+) -> None:
+    jd_text = """
+Requirements:
+- Redis is a plus, Python and PostgreSQL are must-have.
+- .NET framework is a plus.
+- You don't need Kafka experience.
+- No Scala needed.
+- Không biết PHP cũng được.
+
+Nice to Have:
+- Docker
+
+Benefits:
+- Free AWS certification vouchers and learning stipend.
+"""
+    skills = taxonomy.extract_jd_skills(
+        title="Backend Engineer",
+        raw_text=jd_text,
+        target_level=SkillLevel.MID,
+    )
+    by_id = {s.skill_id: s.weight for s in skills}
+    assert by_id["python"] == 1.0
+    assert by_id["postgresql"] == 1.0
+    assert by_id["redis"] == 0.5
+    assert by_id["dotnet"] == 0.5
+    assert by_id["docker"] == 0.5
+    assert by_id["kafka"] == 0.2
+    assert by_id["scala"] == 0.2
+    assert by_id["php"] == 0.2
+    assert "aws" not in by_id

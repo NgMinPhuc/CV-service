@@ -138,3 +138,93 @@ def test_redact_name_variants_vietnamese_labels_and_dob_formats() -> None:
 )
 def test_detect_header_name_real_layouts(text: str, expected: str | None) -> None:
     assert detect_header_name(text) == expected
+
+
+def test_s1_redact_linear_time_on_50k_adversarial_inputs() -> None:
+    import time
+
+    for payload in ("a." * 24_999, "a-" * 24_999, "a" * 49_999, "1 " * 24_999):
+        t0 = time.process_time()
+        detect_header_name(payload)
+        redact_pii(payload)
+        # CPU time with a wide margin: the quadratic patterns took 36 s and more.
+        assert time.process_time() - t0 < 10
+
+
+def test_s2_m2_phone_detection_and_non_phone_preservation() -> None:
+    for phone in (
+        "+91-98120-47713",
+        "+33 6 70 36 80 39",
+        "+7 (911) 960-08-66",
+        "(+84) 91 234 56 78",
+        "0912 34 56 78",
+        "(555) 010-2296",
+        "SĐT 0912345678",
+    ):
+        assert "[REDACTED_PHONE]" in redact_pii(phone)
+
+    for non_phone in (
+        "2018 2019 2020",
+        "ISO 27001:2013 2020 2021",
+        "Ports 8000 8080 9090",
+        "budget 15.000.000 VND",
+        "Order ID 123456789",
+        "RFC 7519 7518 8725",
+    ):
+        assert redact_pii(non_phone) == non_phone
+
+
+def test_s3_m3_m4_other_pii_addresses_and_product_urls() -> None:
+    assert redact_pii("Sinh ngày 15/08/2001") == ""
+    assert redact_pii("Born on 15/08/2001") == ""
+    assert redact_pii("CCCD: 001201012345") == ""
+    assert redact_pii("Passport No: B1234567") == ""
+    assert redact_pii("Telegram: @exampleuser") == ""
+    assert redact_pii("jane (at) example.com") == "[REDACTED_EMAIL]"
+    assert redact_pii("Số 5 ngõ 10 đường Láng, Đống Đa, Hà Nội") == "[REDACTED_ADDRESS]"
+    assert redact_pii("221B Baker Street, London") == "[REDACTED_ADDRESS]"
+    assert redact_pii("exampleuser.dev") == "[REDACTED_URL]"
+
+    # M3: prose with street words must stay
+    prose = "Built 3 services the team drive to adoption"
+    assert redact_pii(prose) == prose
+
+    # M4: product URLs in experience text must stay
+    for tech in (
+        "Booking.com/partner API integration",
+        "Used docker.com/compose",
+        "Built Cake.vn/loans page",
+        "Socket.IO/WebSocket",
+    ):
+        assert redact_pii(tech) == tech
+
+
+def test_s4_name_variants_and_initial_redaction() -> None:
+    assert detect_header_name("Ali Khan Senior iOS Engineer | Remote") == "Ali Khan"
+    assert detect_header_name("JOHN (JOSH) DOE\nEngineer") == "JOHN DOE"
+    assert detect_header_name("J A N E  D O E\nEngineer") == "JANE DOE"
+    assert detect_header_name("Jane\nDoe\nEngineer") == "Jane Doe"
+    assert detect_header_name("Curriculum Vitae\nJane Doe") == "Jane Doe"
+    assert detect_header_name("Mary-Jane O'Neil\nEngineer") == "Mary-Jane O'Neil"
+    assert detect_header_name("Maria de la Cruz\nEngineer") == "Maria de la Cruz"
+
+    pub = "Published by D. Surname and David Surname in 2023."
+    cleaned = redact_pii(pub, extra_names=["David Surname"])
+    assert "D. Surname" not in cleaned
+    assert "David Surname" not in cleaned
+
+
+def test_obfuscated_at_dot_emails_redacted() -> None:
+    assert redact_pii("someone[at]mail[dot]com") == "[REDACTED_EMAIL]"
+    assert redact_pii("someone (at) mail (dot) com") == "[REDACTED_EMAIL]"
+    assert redact_pii("first.last (at) sub (dot) example (dot) org") == "[REDACTED_EMAIL]"
+
+
+def test_bare_international_phone_redacted_in_contact_area_only() -> None:
+    header = "Alex Sample\nalex@example.com | 39 345 555 0134\nMilan, Italy"
+    cleaned_header = redact_pii(header, extra_names=["Alex Sample"])
+    assert "39 345 555 0134" not in cleaned_header
+    assert "[REDACTED_PHONE]" in cleaned_header
+
+    body = "Processed batch 39 345 555 0134 records in parallel."
+    assert "39 345 555 0134" in redact_pii(body)
