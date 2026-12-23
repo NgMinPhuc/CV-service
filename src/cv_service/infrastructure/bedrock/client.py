@@ -33,13 +33,18 @@ _SYSTEM_PROMPT = (
     "1) Every claim must be directly supported by the source text: do not add outcomes, "
     "benefits, purpose, scale, quality adjectives (scalable, robust, high-performance), "
     "methods or responsibilities that are not written there. "
-    "2) Name only technologies, tools and technical concepts that appear in the source text, "
-    "and never any skill outside allowed_skill_ids. "
-    "3) Copy numbers and units exactly; add none. "
-    "4) Keep the stated level of involvement: 'helped the team migrate' may become 'assisted "
+    "2) Keep every fact from original_text, including caveats (such as 'not yet launched' or "
+    "'in progress'), names, numbers, and versions; never drop a fact. "
+    "3) Name only technologies, tools and technical concepts that appear in the source text; "
+    "never add any skill outside allowed_skill_ids, and never delete a technology from "
+    "original_text only because it is not in allowed_skill_ids. "
+    "4) Copy numbers, versions, and units exactly; add none and drop none. "
+    "5) Keep the stated level of involvement: 'helped the team migrate' may become 'assisted "
     "in migrating', never 'migrated', 'led' or 'drove'. "
-    "5) Use strong plain verbs, fix grammar, remove filler, keep all facts. "
-    "6) Return one rewrite per item, with its skill_id and kind unchanged, via the "
+    "6) Use strong plain verbs, fix grammar, remove filler, keep all facts. "
+    "7) Write rationale for the end user in plain language and never mention internal field "
+    "names (such as allowed_skill_ids, skill_id, evidence_quotes, original_text, suggested_text). "
+    "8) Return one rewrite per item, with its skill_id and kind unchanged, via the "
     "emit_cv_rewrites tool."
 )
 
@@ -180,10 +185,9 @@ class BedrockLLMClient:
         usage = response.get("usage", {})
         input_tokens = int(usage.get("inputTokens", 0))
         output_tokens = int(usage.get("outputTokens", 0))
-        cost_usd = (
-            (input_tokens / 1000.0) * self._input_price_per_1k_usd
-            + (output_tokens / 1000.0) * self._output_price_per_1k_usd
-        )
+        cost_usd = (input_tokens / 1000.0) * self._input_price_per_1k_usd + (
+            output_tokens / 1000.0
+        ) * self._output_price_per_1k_usd
         logger.info(
             "bedrock_l4_call_completed",
             extra={

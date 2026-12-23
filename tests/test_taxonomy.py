@@ -269,3 +269,16 @@ def test_english_word_skills_must_not_match_prose(
     rejected_skill: str,
 ) -> None:
     assert rejected_skill not in taxonomy.extract_skill_ids(text)
+
+
+def test_b7_hyphenated_project_names_and_chatgpt(taxonomy: SkillTaxonomy) -> None:
+    # Hyphen-glued suffix must not match as a skill
+    assert "bootstrap" not in taxonomy.extract_skill_ids("Contributed to acme-bootstrap repo.")
+    # Legitimate hyphenated forms must still match
+    assert "spring" in taxonomy.extract_skill_ids("Built microservices with spring-boot.")
+    assert "react-native" in taxonomy.extract_skill_ids("Mobile app in react-native.")
+    assert "python" in taxonomy.extract_skill_ids("Python-based ETL pipeline.")
+    assert "docker" in taxonomy.extract_skill_ids("Deployed via Docker-compose.")
+    # Mentioning ChatGPT as a tool is not openai-api skill, while OpenAI API still matches
+    assert "openai-api" not in taxonomy.extract_skill_ids("Used ChatGPT to draft docs.")
+    assert "openai-api" in taxonomy.extract_skill_ids("Integrated OpenAI API for summarization.")

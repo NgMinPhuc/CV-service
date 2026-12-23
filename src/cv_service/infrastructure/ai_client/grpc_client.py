@@ -13,6 +13,9 @@ from cv_service.domain.models import ChunkRef
 logger = logging.getLogger(__name__)
 
 
+_EMBED_BATCH_SIZE = 128
+
+
 class AiKnowledgeGrpcClient:
     """Implements Embedder and KnowledgeClient against AI-service over h2c gRPC."""
 
@@ -20,11 +23,13 @@ class AiKnowledgeGrpcClient:
         self,
         ai_grpc_addr: str,
         timeout_seconds: float = 15.0,
-        embed_timeout_seconds: float = 30.0,
+        embed_timeout_seconds: float = 90.0,
+        embed_batch_size: int = _EMBED_BATCH_SIZE,
     ) -> None:
         self._ai_grpc_addr = ai_grpc_addr
         self._timeout_seconds = timeout_seconds
         self._embed_timeout_seconds = embed_timeout_seconds
+        self._embed_batch_size = max(1, embed_batch_size)
 
     def _metadata(self, auth_token: str) -> list[tuple[str, str]]:
         if auth_token:
@@ -34,14 +39,28 @@ class AiKnowledgeGrpcClient:
     async def embed_texts(self, texts: list[str], auth_token: str = "") -> list[list[float]]:
         if not texts:
             return []
+        vectors: list[list[float]] = []
+        dimension = 0
+        model_id = ""
         try:
             async with grpc.aio.insecure_channel(self._ai_grpc_addr) as channel:
                 stub = knowledge_service_pb2_grpc.KnowledgeServiceStub(channel)  # type: ignore[no-untyped-call]
-                response = await stub.EmbedTexts(
-                    knowledge_service_pb2.EmbedTextsRequest(texts=texts),
-                    metadata=self._metadata(auth_token),
-                    timeout=self._embed_timeout_seconds,
-                )
+                for i in range(0, len(texts), self._embed_batch_size):
+                    batch = texts[i : i + self._embed_batch_size]
+                    response = await stub.EmbedTexts(
+                        knowledge_service_pb2.EmbedTextsRequest(texts=batch),
+                        metadata=self._metadata(auth_token),
+                        timeout=self._embed_timeout_seconds,
+                    )
+                    batch_vectors = [list(vec.values) for vec in response.embeddings]
+                    if len(batch_vectors) != len(batch):
+                        raise ExternalServiceError(
+                            f"AI EmbedTexts returned {len(batch_vectors)} vectors "
+                            f"for {len(batch)} texts"
+                        )
+                    vectors.extend(batch_vectors)
+                    dimension = response.dimension
+                    model_id = response.model_id
         except grpc.aio.AioRpcError as exc:
             logger.error(
                 "ai_embed_texts_failed",
@@ -49,17 +68,12 @@ class AiKnowledgeGrpcClient:
             )
             raise ExternalServiceError(f"AI EmbedTexts failed: {exc.code().name}") from exc
 
-        vectors = [list(vec.values) for vec in response.embeddings]
-        if len(vectors) != len(texts):
-            raise ExternalServiceError(
-                f"AI EmbedTexts returned {len(vectors)} vectors for {len(texts)} texts"
-            )
         logger.info(
             "ai_embed_texts_succeeded",
             extra={
                 "text_count": len(texts),
-                "dimension": response.dimension,
-                "model_id": response.model_id,
+                "dimension": dimension,
+                "model_id": model_id,
             },
         )
         return vectors

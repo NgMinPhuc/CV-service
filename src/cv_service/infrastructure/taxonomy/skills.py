@@ -44,7 +44,9 @@ _IGNORED_ALIASES: dict[str, frozenset[str]] = {
     "html": frozenset({"span", "div", "divs"}),
     "http-rest": frozenset({"rest"}),
     "oop": frozenset({"oo", "oops"}),
+    "openai-api": frozenset({"chatgpt"}),
 }
+
 
 @dataclass(frozen=True)
 class _ProseRejectRule:
@@ -171,8 +173,9 @@ def _normalize_heading(line: str) -> str:
 def _build_term_pattern(term: str) -> re.Pattern[str]:
     """Build a Unicode boundary-aware regex handling C++, C#, Node.js, .NET, CI/CD."""
     escaped = re.escape(term)
-    # Left boundary: not preceded by any Unicode word char or combining diacritical mark
-    left = r"(?<![\w\u0300-\u036f])"
+    # Left boundary: not preceded by any Unicode word char, combining mark, or word-glued hyphen
+    # (so "acme-bootstrap" does not match "bootstrap", while "Python-based" still matches "Python").
+    left = r"(?<![\w\u0300-\u036f])(?<![\w\u0300-\u036f]-)"
     # Right boundary: exclude Unicode word char, combining mark, or +/# (so 'c' != 'c++'/'c#')
     right = r"(?![\w\u0300-\u036f+#])"
     # For very short tokens (e.g. "go", "c", "r"), also exclude hyphenated/dotted names
