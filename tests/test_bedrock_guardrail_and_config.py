@@ -9,7 +9,13 @@ import pytest
 from pydantic import ValidationError
 
 from cv_service.domain.errors import ExternalServiceError
-from cv_service.domain.models import RoleGuardItem
+from cv_service.domain.models import (
+    CvPassageType,
+    RewriteCandidateRequest,
+    RoleGuardItem,
+    SuggestionKind,
+)
+from cv_service.infrastructure.bedrock.client import BedrockLLMClient
 from cv_service.infrastructure.bedrock.guardrail import BedrockGuardrailClient
 from cv_service.infrastructure.config import Settings
 
@@ -149,3 +155,64 @@ async def test_g2_missing_guardrail_id_raises() -> None:
                 )
             ]
         )
+
+
+@pytest.mark.asyncio
+async def test_default_haiku_45_pricing_and_normal_call_budget() -> None:
+    cfg = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert cfg.llm_input_price_per_1k_usd == pytest.approx(0.001)
+    assert cfg.llm_output_price_per_1k_usd == pytest.approx(0.005)
+    assert cfg.llm_max_cost_usd == pytest.approx(0.25)
+    assert cfg.llm_daily_budget_usd == pytest.approx(5.0)
+
+    boto = MagicMock()
+    boto.converse.return_value = {
+        "usage": {"inputTokens": 4000, "outputTokens": 1000},
+        "output": {
+            "message": {
+                "content": [
+                    {
+                        "toolUse": {
+                            "name": "emit_cv_rewrites",
+                            "input": {
+                                "rewrites": [
+                                    {
+                                        "skill_id": "python",
+                                        "kind": "REWRITE",
+                                        "section": "EXPERIENCE",
+                                        "original_text": "Built Python APIs.",
+                                        "suggested_text": "Developed Python APIs.",
+                                        "rationale": "Stronger verb.",
+                                        "evidence_quotes": [],
+                                    }
+                                ]
+                            },
+                        }
+                    }
+                ]
+            }
+        },
+    }
+    client = BedrockLLMClient(
+        region_name=cfg.aws_region,
+        model_id=cfg.bedrock_model_id,
+        boto_client=boto,
+    )
+    res = await client.generate_rewrites(
+        [
+            RewriteCandidateRequest(
+                skill_id="python",
+                kind=SuggestionKind.REWRITE,
+                section=CvPassageType.EXPERIENCE,
+                passage_id="p1",
+                original_text="Built Python APIs.",
+                evidence_quotes=[],
+            )
+        ],
+        target_level="SENIOR",
+        allowed_skill_ids=["python"],
+    )
+    # 4000 * 0.001/1k + 1000 * 0.005/1k = 0.004 + 0.005 = 0.009 USD
+    assert res.estimated_cost_usd == pytest.approx(0.009)
+    assert res.estimated_cost_usd < cfg.llm_max_cost_usd
+    assert cfg.llm_max_cost_usd < cfg.llm_daily_budget_usd

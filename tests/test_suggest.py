@@ -800,6 +800,25 @@ async def test_ledger_error_does_not_mask_paid_result(
     assert events[-1].stage == SuggestionStage.COMPLETED
 
 
+async def test_g2_guardrail_cost_is_recorded_in_llm_usage(
+    memory_store: InMemoryStore,
+    taxonomy: SkillTaxonomy,
+    user_a_auth: AuthContext,
+) -> None:
+    from datetime import UTC, datetime
+
+    cv_id, jd_id = await _seed_cv_jd_evidence(memory_store, taxonomy, user_a_auth)
+    uc = _usage_uc(memory_store, taxonomy, FakeLLMClient(), daily_limit_per_user=5)
+    events = [e async for e in uc.execute(auth=user_a_auth, cv_id=cv_id, jd_id=jd_id)]
+    assert events[-1].stage == SuggestionStage.COMPLETED
+
+    day = datetime.now(UTC).date()
+    usage = await memory_store.get_daily_usage(day=day, user_id=user_a_auth.user_id)
+    # 1 request in llm_usage (not double-counted), cost = L4 (0.001 * items) + G2 (> 0)
+    assert usage.user_requests == 1
+    assert usage.total_cost_usd > 0.001
+
+
 async def test_bedrock_unparseable_response_raises_paid_error_with_cost() -> None:
     class BadBoto:
         def converse(self, **kwargs: object) -> dict[str, object]:

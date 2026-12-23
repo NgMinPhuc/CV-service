@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 import uuid
 from collections.abc import AsyncIterator
@@ -51,6 +52,21 @@ from cv_service.infrastructure.parsing.redact import detect_header_name, redact_
 from cv_service.infrastructure.taxonomy.skills import SkillTaxonomy
 
 logger = logging.getLogger(__name__)
+
+# AWS Bedrock Guardrails pricing: $0.15 per 1,000 text units (1 text unit = up to 1,000 chars).
+_G2_PRICE_PER_1K_TEXT_UNITS_USD = 0.15
+
+
+def _estimate_g2_cost_usd(items: list[RoleGuardItem]) -> float:
+    total_units = 0
+    for item in items:
+        chars = (
+            len(item.original_text)
+            + sum(len(q) for q in item.evidence_quotes)
+            + len(item.suggested_text)
+        )
+        total_units += max(1, math.ceil(chars / 1000))
+    return (total_units / 1000.0) * _G2_PRICE_PER_1K_TEXT_UNITS_USD
 
 
 class SuggestImprovementsUseCase:
@@ -229,16 +245,21 @@ class SuggestImprovementsUseCase:
 
         # ── Stage 2: L4 Claude (strictly 1 call if rewrite_requests non-empty) ─
         drafts: list[RewriteDraft] = []
+        l4_reservation_id: int | None = None
+        l4_cost_usd = 0.0
+        l4_tokens = 0
         if rewrite_requests:
             # Re-verify the CV still exists before making the paid LLM call.
             if await self._cv_repo.get_cv(cv.cv_id) is None:
                 raise NotFoundError("CV not found")
-            llm_result = await self._call_llm_with_budget(
+            llm_result, l4_reservation_id = await self._call_llm_with_budget(
                 user_id=cv.user_id,
                 rewrite_requests=rewrite_requests,
                 target_level=jd.target_level.value,
                 allowed_skill_ids=sorted(allowed_skill_ids),
             )
+            l4_cost_usd = llm_result.estimated_cost_usd
+            l4_tokens = llm_result.input_tokens + llm_result.output_tokens
             # Never trust LLM-returned original_text / evidence_quotes as ground truth:
             # bind every draft back to the trusted server-side RewriteCandidateRequest.
             # Drafts whose (skill_id, kind) was not requested, and duplicates, are dropped.
@@ -303,6 +324,15 @@ class SuggestImprovementsUseCase:
             ]
             try:
                 verdicts = await self._guard_client.check_role_claims(guard_items)
+                if self._usage_repo is not None and l4_reservation_id is not None:
+                    g2_cost_usd = _estimate_g2_cost_usd(guard_items)
+                    await self._settle(
+                        self._usage_repo,
+                        l4_reservation_id,
+                        attempted=True,
+                        cost=l4_cost_usd + g2_cost_usd,
+                        tokens=l4_tokens,
+                    )
             except ExternalServiceError:
                 # Fail closed without aborting: survivors are downgraded to study material
                 # with a clear message that the safety check service was unavailable.
@@ -435,15 +465,16 @@ class SuggestImprovementsUseCase:
         rewrite_requests: list[RewriteCandidateRequest],
         target_level: str,
         allowed_skill_ids: list[str],
-    ) -> LLMRewriteResult:
+    ) -> tuple[LLMRewriteResult, int | None]:
         """Reserve budget atomically before L4, then settle the reservation with actual cost."""
         repo = self._usage_repo
         if repo is None:
-            return await self._llm_client.generate_rewrites(
+            result = await self._llm_client.generate_rewrites(
                 rewrite_requests,
                 target_level=target_level,
                 allowed_skill_ids=allowed_skill_ids,
             )
+            return result, None
         day = datetime.now(UTC).date()
         reservation_id = await repo.reserve(
             day=day,
@@ -463,7 +494,7 @@ class SuggestImprovementsUseCase:
             )
             cost = result.estimated_cost_usd
             tokens = result.input_tokens + result.output_tokens
-            return result
+            return result, reservation_id
         except CostCapExceededError:
             attempted = False  # rejected pre-flight: no Bedrock call was made
             raise
