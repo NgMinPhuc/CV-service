@@ -50,6 +50,7 @@ async def serve(settings: Settings) -> None:
     encryptor = AesGcmEncryptor(settings.cv_encryption_key)
     store = PostgresStore(settings.database_url, encryptor)
     await store.open()
+    await store.backfill_sections_enc()
 
     taxonomy = SkillTaxonomy.from_yaml(settings.skills_taxonomy_path)
     logger.info("taxonomy_loaded", extra={"skill_count": len(taxonomy)})
@@ -105,9 +106,7 @@ async def serve(settings: Settings) -> None:
         ),
         list_jds=ListJdsUseCase(store),
         get_profile=GetProfileUseCase(cv_repo=store, jd_repo=store, profile_repo=store),
-        push_evidence=PushSessionEvidenceUseCase(
-            cv_repo=store, jd_repo=store, evidence_repo=store
-        ),
+        push_evidence=PushSessionEvidenceUseCase(cv_repo=store, jd_repo=store, evidence_repo=store),
         suggest_improvements=SuggestImprovementsUseCase(
             cv_repo=store,
             jd_repo=store,

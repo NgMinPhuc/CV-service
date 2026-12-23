@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import uuid
 from datetime import date, datetime
 from typing import Any
@@ -40,6 +41,8 @@ from cv_service.domain.models import (
     SkillLevel,
 )
 from cv_service.domain.ports import Encryptor
+
+logger = logging.getLogger(__name__)
 
 
 def encode_page_token(created_at: datetime, item_id: str) -> str:
@@ -125,6 +128,7 @@ class PostgresStore:
             else None
         )
         text_enc = self._encryptor.encrypt_text(record.extracted_text)
+        sections_enc = self._encryptor.encrypt_text(json.dumps(record.sections, ensure_ascii=False))
 
         async with pool.connection() as conn, conn.transaction():
             await _lock_and_check_not_purged(conn, record.user_id)
@@ -132,9 +136,10 @@ class PostgresStore:
                 """
                 INSERT INTO cvs (
                     id, user_id, label, format, file_content_enc,
-                    extracted_text_enc, sections_json, extracted_skill_ids, created_at
+                    extracted_text_enc, sections_json, sections_enc,
+                    extracted_skill_ids, created_at
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, '{}'::jsonb, %s, %s, %s)
                 """,
                 (
                     record.cv_id,
@@ -143,7 +148,7 @@ class PostgresStore:
                     record.file_format.value,
                     file_enc,
                     text_enc,
-                    Jsonb(record.sections),
+                    sections_enc,
                     record.extracted_skill_ids,
                     record.created_at,
                 ),
@@ -180,7 +185,8 @@ class PostgresStore:
             await cur.execute(
                 """
                 SELECT id, user_id, label, format, file_content_enc,
-                       extracted_text_enc, sections_json, extracted_skill_ids, created_at
+                       extracted_text_enc, sections_enc, sections_json,
+                       extracted_skill_ids, created_at
                 FROM cvs
                 WHERE id = %s
                 """,
@@ -217,6 +223,10 @@ class PostgresStore:
             )
 
         raw_file = self._encryptor.decrypt_bytes(bytes(row[4])) if row[4] is not None else None
+        if row[6] is not None:
+            sections = dict(json.loads(self._encryptor.decrypt_text(bytes(row[6]))))
+        else:
+            sections = dict(row[7] or {})
         return CvRecord(
             cv_id=str(row[0]),
             user_id=str(row[1]),
@@ -224,11 +234,59 @@ class PostgresStore:
             file_format=CvFileFormat[str(row[3])],
             raw_file_bytes=raw_file,
             extracted_text=self._encryptor.decrypt_text(bytes(row[5])),
-            sections=dict(row[6] or {}),
-            extracted_skill_ids=list(row[7] or []),
+            sections=sections,
+            extracted_skill_ids=list(row[8] or []),
             passages=passages,
-            created_at=row[8],
+            created_at=row[9],
         )
+
+    async def backfill_sections_enc(self, *, batch_size: int = 100) -> int:
+        """Encrypt legacy plaintext cvs.sections_json rows into sections_enc in small batches.
+
+        Idempotent, concurrency-safe (FOR UPDATE SKIP LOCKED), and crash-safe (each batch
+        commits atomically so sections_json is never cleared without sections_enc written).
+        """
+        pool = self._require_pool()
+        converted = 0
+        batches = 0
+        while True:
+            async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    SELECT id, sections_json
+                    FROM cvs
+                    WHERE sections_enc IS NULL
+                    ORDER BY id
+                    LIMIT %s
+                    FOR UPDATE SKIP LOCKED
+                    """,
+                    (batch_size,),
+                )
+                rows = await cur.fetchall()
+                if not rows:
+                    break
+                for row_id, raw_sections in rows:
+                    sections_dict = dict(raw_sections or {})
+                    sections_enc = self._encryptor.encrypt_text(
+                        json.dumps(sections_dict, ensure_ascii=False)
+                    )
+                    await cur.execute(
+                        """
+                        UPDATE cvs
+                        SET sections_enc = %s, sections_json = '{}'::jsonb
+                        WHERE id = %s
+                        """,
+                        (sections_enc, row_id),
+                    )
+                converted += len(rows)
+                batches += 1
+
+        if converted > 0:
+            logger.info(
+                "cv_sections_enc_backfill_completed",
+                extra={"converted_count": converted, "batch_count": batches},
+            )
+        return converted
 
     async def list_cvs(
         self,

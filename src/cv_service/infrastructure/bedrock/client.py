@@ -118,8 +118,8 @@ class BedrockLLMClient:
         region_name: str,
         model_id: str,
         max_cost_usd: float = 0.25,
-        input_price_per_1k_usd: float = 0.0001,
-        output_price_per_1k_usd: float = 0.0005,
+        input_price_per_1k_usd: float = 0.001,
+        output_price_per_1k_usd: float = 0.005,
         boto_client: Any | None = None,
     ) -> None:
         self._region_name = region_name
