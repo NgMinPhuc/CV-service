@@ -385,9 +385,10 @@ def test_bulleted_employer_line_opens_its_own_entry() -> None:
         "- Billing: Wrote the daily reports."
     )
     assert entries == [
-        "Acme Springfield, IL Software Engineer Oct 2016 – Present "
-        "Search: Built the indexing service used by every team.",
-        "Globex Portland, OR Data Engineer Jan 2014 – Oct 2016 Billing: Wrote the daily reports.",
+        "Acme Springfield, IL Software Engineer Oct 2016 – Present\n"
+        "- Search: Built the indexing service used by every team.",
+        "Globex Portland, OR Data Engineer Jan 2014 – Oct 2016\n"
+        "- Billing: Wrote the daily reports.",
     ]
 
 
@@ -406,3 +407,29 @@ def test_wrapped_capitalised_line_before_piped_header_stays_with_its_bullet() ->
     assert len(entries) == 2
     assert entries[0].endswith("Backbone, Jade, Stylus and Scala using Play")
     assert entries[1].startswith("GLOBEX | ENGINEER May 2013")
+
+
+def test_extract_passages_preserves_one_bullet_per_line() -> None:
+    cv_text = (
+        "Experience\n"
+        "Backend Engineer - Acme Corp (2022 - Present)\n"
+        "- Built Python APIs for billing.\n"
+        "- Reduced PostgreSQL query latency by 30%.\n"
+        "- Managed Docker deployments.\n"
+    )
+    sections = split_sections(cv_text)
+    passages = extract_passages(
+        cv_id="cv-bullets",
+        user_id="user-1",
+        full_text=cv_text,
+        sections=sections,
+    )
+    exp = [p for p in passages if p.passage_type == CvPassageType.EXPERIENCE]
+    assert len(exp) == 1
+    lines = exp[0].text.splitlines()
+    assert lines == [
+        "Backend Engineer - Acme Corp (2022 - Present)",
+        "- Built Python APIs for billing.",
+        "- Reduced PostgreSQL query latency by 30%.",
+        "- Managed Docker deployments.",
+    ]

@@ -242,7 +242,30 @@ def _segment_entries(section_body: str) -> list[str]:
 
     merged: list[str] = []
     for entry in combined:
-        text = " ".join(re.sub(r"^\s*[-•*]\s+", "", item).strip() for item in entry).strip()
+        header_parts: list[str] = []
+        bullet_lines: list[str] = []
+        in_bullets = False
+        for idx, item in enumerate(entry):
+            stripped = item.strip()
+            if not stripped:
+                continue
+            is_bullet = bool(_BULLET_RE.match(stripped))
+            # A bulleted employer line at idx 0 before a role/date line belongs to the header.
+            if idx == 0 and is_bullet and len(entry) > 1 and _is_role_date_line(entry[1].strip()):
+                header_parts.append(_BULLET_RE.sub("", stripped).strip())
+                continue
+            if is_bullet:
+                in_bullets = True
+                bullet_lines.append(f"- {_BULLET_RE.sub('', stripped).strip()}")
+            elif in_bullets:
+                bullet_lines.append(stripped)
+            else:
+                header_parts.append(stripped)
+        lines_out: list[str] = []
+        if header_parts:
+            lines_out.append(" ".join(header_parts))
+        lines_out.extend(bullet_lines)
+        text = "\n".join(lines_out).strip()
         if text:
             merged.append(text)
     return merged

@@ -73,9 +73,7 @@ async def _seed_cv_jd_evidence(
         target_level=SkillLevel.MID,
     )
     # Python=Group 1 (in CV), Redis=Group 2 (covered in interview), Kubernetes=Group 3 (missing)
-    await PushSessionEvidenceUseCase(
-        cv_repo=store, jd_repo=store, evidence_repo=store
-    ).execute(
+    await PushSessionEvidenceUseCase(cv_repo=store, jd_repo=store, evidence_repo=store).execute(
         auth=AuthContext(user_id="interview-svc", roles=frozenset({Role.SERVICE})),
         session_id="sess-suggest-1",
         cv_id=cv.cv_id,
@@ -345,8 +343,11 @@ async def test_suggest_jev_failure_downgrades_all_survivors_and_completes(
     assert events[-1].stage == SuggestionStage.COMPLETED
     sugs = [e.suggestion for e in events if e.suggestion is not None]
     assert sugs
-    assert not any(s.guard_status == SuggestionGuardStatus.PASSED and s.kind
-                   != SuggestionKind.STUDY_RECOMMENDATION for s in sugs)
+    assert not any(
+        s.guard_status == SuggestionGuardStatus.PASSED
+        and s.kind != SuggestionKind.STUDY_RECOMMENDATION
+        for s in sugs
+    )
     assert any(s.guard_status == SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM for s in sugs)
     assert len(memory_store._suggestions) == len(sugs)
 
@@ -422,9 +423,7 @@ async def test_bedrock_client_cost_cap_preflight_and_post_call_keeps_result(
         boto_client=MockBotoClient(),
     )
     with pytest.raises(CostCapExceededError):
-        await tiny.generate_rewrites(
-            items=[item], target_level="MID", allowed_skill_ids=["python"]
-        )
+        await tiny.generate_rewrites(items=[item], target_level="MID", allowed_skill_ids=["python"])
 
 
 async def test_suggest_ignores_untrusted_llm_original_text_and_quotes(
@@ -717,9 +716,7 @@ async def test_concurrent_requests_cannot_exceed_daily_budget(
     cv_id, jd_id = await _seed_cv_jd_evidence(memory_store, taxonomy, user_a_auth)
     llm = _SlowLLM()
     # reserve 0.4 per call, budget 1.0 -> only 2 reservations fit at once
-    uc = _usage_uc(
-        memory_store, taxonomy, llm, daily_budget_usd=1.0, reserve_cost_usd=0.4
-    )
+    uc = _usage_uc(memory_store, taxonomy, llm, daily_budget_usd=1.0, reserve_cost_usd=0.4)
 
     async def run() -> None:
         async for _ in uc.execute(auth=user_a_auth, cv_id=cv_id, jd_id=jd_id):
@@ -786,8 +783,13 @@ async def test_bedrock_unparseable_response_raises_paid_error_with_cost() -> Non
         def converse(self, **kwargs: object) -> dict[str, object]:
             return {
                 "usage": {"inputTokens": 1000, "outputTokens": 1000},
-                "output": {"message": {"content": [{"toolUse": {
-                    "name": "emit_cv_rewrites", "input": {"rewrites": [42]}}}]}},
+                "output": {
+                    "message": {
+                        "content": [
+                            {"toolUse": {"name": "emit_cv_rewrites", "input": {"rewrites": [42]}}}
+                        ]
+                    }
+                },
             }
 
     client = BedrockLLMClient(region_name="r", model_id="m", boto_client=BadBoto())
@@ -877,3 +879,259 @@ async def test_bedrock_request_is_valid_for_claude_haiku_5_5() -> None:
     # Forced tool use requires thinking to be off.
     assert captured["toolConfig"]["toolChoice"] == {"tool": {"name": "emit_cv_rewrites"}}
     assert captured["additionalModelRequestFields"] == {"thinking": {"type": "disabled"}}
+
+
+def test_code_guard_language_preservation_vietnamese_and_english(
+    taxonomy: SkillTaxonomy,
+) -> None:
+    # Vietnamese CV rewritten in English -> withheld
+    vn_to_en = RewriteDraft(
+        skill_id="python",
+        kind=SuggestionKind.REWRITE,
+        section=CvPassageType.EXPERIENCE,
+        original_text="Phát triển dịch vụ API bằng Python và PostgreSQL, giảm 20% độ trễ.",
+        suggested_text="Built API services with Python and PostgreSQL, reducing latency by 20%.",
+        rationale="Clarified wording.",
+    )
+    assert (
+        check_draft_code_guard(
+            vn_to_en, allowed_skill_ids={"python", "postgresql"}, taxonomy=taxonomy
+        )
+        == SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM
+    )
+
+    # Vietnamese CV full of English tech terms rewritten in Vietnamese -> allowed
+    vn_with_tech = RewriteDraft(
+        skill_id="python",
+        kind=SuggestionKind.REWRITE,
+        section=CvPassageType.EXPERIENCE,
+        original_text="Xây dựng REST API với Python, FastAPI, PostgreSQL và Docker cho hệ thống.",
+        suggested_text=(
+            "Phát triển REST API bằng Python, FastAPI, PostgreSQL và Docker cho hệ thống."
+        ),
+        rationale="Improved verb choice.",
+    )
+    assert (
+        check_draft_code_guard(
+            vn_with_tech,
+            allowed_skill_ids={"python", "fastapi", "postgresql", "docker", "http-rest"},
+            taxonomy=taxonomy,
+        )
+        is None
+    )
+
+    # English CV with Vietnamese names rewritten in English -> allowed
+    en_with_vn_names = RewriteDraft(
+        skill_id="python",
+        kind=SuggestionKind.REWRITE,
+        section=CvPassageType.EXPERIENCE,
+        original_text="Built Python services at Công Ty Minh Phát with Nguyễn Hải for 500 users.",
+        suggested_text=(
+            "Developed Python services at Công Ty Minh Phát with Nguyễn Hải for 500 users."
+        ),
+        rationale="Tightened wording.",
+    )
+    assert (
+        check_draft_code_guard(en_with_vn_names, allowed_skill_ids={"python"}, taxonomy=taxonomy)
+        is None
+    )
+
+
+def test_code_guard_preserves_proper_names_quoted_titles_and_hedges(
+    taxonomy: SkillTaxonomy,
+) -> None:
+    # Dropped proper name -> withheld
+    dropped_name = RewriteDraft(
+        skill_id="python",
+        kind=SuggestionKind.REWRITE,
+        section=CvPassageType.EXPERIENCE,
+        original_text="Built Python ETL pipelines at Helios Labs for analytics.",
+        suggested_text="Built Python ETL pipelines for analytics.",
+        rationale="Shortened sentence.",
+    )
+    assert (
+        check_draft_code_guard(dropped_name, allowed_skill_ids={"python"}, taxonomy=taxonomy)
+        == SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM
+    )
+
+    # Altered quoted title -> withheld
+    altered_title = RewriteDraft(
+        skill_id="python",
+        kind=SuggestionKind.REWRITE,
+        section=CvPassageType.PROJECT,
+        original_text='Authored "Distributed Storage Engine" using Python.',
+        suggested_text='Authored "Distributed Storage Systems" using Python.',
+        rationale="Rephrased title.",
+    )
+    assert (
+        check_draft_code_guard(altered_title, allowed_skill_ids={"python"}, taxonomy=taxonomy)
+        == SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM
+    )
+
+    # Strengthened involvement ("involved in" -> "developed") -> withheld
+    strengthened = RewriteDraft(
+        skill_id="python",
+        kind=SuggestionKind.REWRITE,
+        section=CvPassageType.EXPERIENCE,
+        original_text="Involved in building a basic Python service not yet launched.",
+        suggested_text="Developed a Python service.",
+        rationale="Stronger verb.",
+    )
+    assert (
+        check_draft_code_guard(strengthened, allowed_skill_ids={"python"}, taxonomy=taxonomy)
+        == SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM
+    )
+
+    # Reasonable equivalents (involved in -> assisted, basic -> simple, not yet -> unreleased)
+    preserved = RewriteDraft(
+        skill_id="python",
+        kind=SuggestionKind.REWRITE,
+        section=CvPassageType.EXPERIENCE,
+        original_text="Involved in building a basic Python service not yet launched.",
+        suggested_text="Assisted in building a simple, unreleased Python service.",
+        rationale="Cleaner phrasing.",
+    )
+    assert (
+        check_draft_code_guard(preserved, allowed_skill_ids={"python"}, taxonomy=taxonomy) is None
+    )
+
+    # Vietnamese involvement hedge: "tham gia" dropped -> withheld; "hỗ trợ" -> allowed
+    vn_strengthened = RewriteDraft(
+        skill_id="python",
+        kind=SuggestionKind.REWRITE,
+        section=CvPassageType.EXPERIENCE,
+        original_text="Tham gia xây dựng công cụ Python cơ bản cho nhóm.",
+        suggested_text="Xây dựng công cụ Python cho nhóm.",
+        rationale="Shorter.",
+    )
+    assert (
+        check_draft_code_guard(vn_strengthened, allowed_skill_ids={"python"}, taxonomy=taxonomy)
+        == SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM
+    )
+
+    vn_preserved = RewriteDraft(
+        skill_id="python",
+        kind=SuggestionKind.REWRITE,
+        section=CvPassageType.EXPERIENCE,
+        original_text="Tham gia xây dựng công cụ Python cơ bản cho nhóm.",
+        suggested_text="Hỗ trợ phát triển công cụ Python đơn giản cho nhóm.",
+        rationale="Improved wording.",
+    )
+    assert (
+        check_draft_code_guard(vn_preserved, allowed_skill_ids={"python"}, taxonomy=taxonomy)
+        is None
+    )
+
+
+async def test_suggest_drops_identical_rewrite_and_skips_non_rewritable_passages(
+    memory_store: InMemoryStore,
+    taxonomy: SkillTaxonomy,
+    user_a_auth: AuthContext,
+) -> None:
+    from cv_service.application.suggest import _is_rewritable_passage
+
+    assert not _is_rewritable_passage("Senior Backend Engineer")
+    assert not _is_rewritable_passage("[REDACTED_EMAIL] | [REDACTED_PHONE] | [REDACTED_URL]")
+    assert not _is_rewritable_passage(
+        "A. Smith, B. Jones et al., Proceedings of IEEE Conference on Systems, Vol. 4, pp. 12-20."
+    )
+    assert _is_rewritable_passage(
+        "Backend Engineer - Acme Corp (2022 - Present)\n- Built Python APIs backed by PostgreSQL."
+    )
+
+    cv_id, jd_id = await _seed_cv_jd_evidence(memory_store, taxonomy, user_a_auth)
+
+    class _IdenticalLLM:
+        async def generate_rewrites(
+            self,
+            items: list[RewriteCandidateRequest],
+            *,
+            target_level: str,
+            allowed_skill_ids: list[str],
+        ) -> LLMRewriteResult:
+            drafts = []
+            for it in items:
+                if it.kind == SuggestionKind.REWRITE:
+                    # Only dash style and bullet whitespace differ
+                    sugg = it.original_text.replace("-", "–")
+                    drafts.append(
+                        RewriteDraft(
+                            skill_id=it.skill_id,
+                            kind=it.kind,
+                            section=it.section,
+                            original_text=it.original_text,
+                            suggested_text=f"  {sugg}  ",
+                            rationale="No rewrite is needed.",
+                        )
+                    )
+            return LLMRewriteResult(drafts=drafts)
+
+    uc = SuggestImprovementsUseCase(
+        cv_repo=memory_store,
+        jd_repo=memory_store,
+        evidence_repo=memory_store,
+        suggestion_repo=memory_store,
+        llm_client=_IdenticalLLM(),
+        guard_client=FakeGuardClient(),
+        knowledge_client=FakeKnowledgeClient(),
+        taxonomy=taxonomy,
+    )
+    events = [
+        e
+        async for e in uc.execute(
+            auth=user_a_auth, cv_id=cv_id, jd_id=jd_id, session_id="sess-suggest-1"
+        )
+    ]
+    suggestions = [e.suggestion for e in events if e.stage == SuggestionStage.SUGGESTION]
+    # Identical rewrite for python was dropped completely
+    assert all(s.skill_id != "python" for s in suggestions if s is not None)
+
+
+async def test_suggest_redacts_legacy_stored_name_and_logs_guard_status_counts(
+    memory_store: InMemoryStore,
+    taxonomy: SkillTaxonomy,
+    user_a_auth: AuthContext,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from dataclasses import replace
+
+    cv_id, jd_id = await _seed_cv_jd_evidence(memory_store, taxonomy, user_a_auth)
+    # Simulate a legacy CV stored before the redaction fix where candidate name leaked into passage
+    stored_cv = await memory_store.get_cv(cv_id)
+    assert stored_cv is not None
+    leaked_passages = [
+        replace(p, text=f"{p.text}\nContact Jordan Taylor for details.") for p in stored_cv.passages
+    ]
+    await memory_store.save_cv(replace(stored_cv, passages=leaked_passages))
+
+    llm = FakeLLMClient()
+    uc = SuggestImprovementsUseCase(
+        cv_repo=memory_store,
+        jd_repo=memory_store,
+        evidence_repo=memory_store,
+        suggestion_repo=memory_store,
+        llm_client=llm,
+        guard_client=FakeGuardClient(),
+        knowledge_client=FakeKnowledgeClient(),
+        taxonomy=taxonomy,
+    )
+    with caplog.at_level("INFO"):
+        events = [
+            e
+            async for e in uc.execute(
+                auth=user_a_auth, cv_id=cv_id, jd_id=jd_id, session_id="sess-suggest-1"
+            )
+        ]
+
+    # Legacy leaked name must be redacted before reaching LLM and in returned suggestions
+    for item in llm.last_items:
+        assert "Jordan Taylor" not in item.original_text
+    for ev in events:
+        if ev.suggestion is not None:
+            assert "Jordan Taylor" not in ev.suggestion.original_text
+
+    persisted_logs = [r for r in caplog.records if r.message == "suggest_improvements_persisted"]
+    assert len(persisted_logs) == 1
+    counts = getattr(persisted_logs[0], "guard_status_counts", None)
+    assert isinstance(counts, dict)
+    assert counts.get("PASSED", 0) >= 1
