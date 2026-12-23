@@ -14,6 +14,8 @@ from cv_service.infrastructure.taxonomy.skills import SkillTaxonomy
 
 logger = logging.getLogger(__name__)
 
+_MAX_TITLE_CHARS = 200
+
 
 class CreateJdUseCase:
     def __init__(
@@ -36,6 +38,8 @@ class CreateJdUseCase:
         target_level: SkillLevel,
     ) -> JdRecord:
         cleaned_title = title.strip()
+        if len(cleaned_title) > _MAX_TITLE_CHARS:
+            raise InvalidInputError(f"JD title must not exceed {_MAX_TITLE_CHARS} characters")
         cleaned_text = normalize_text(raw_text)
         if not cleaned_text:
             raise InvalidInputError("JD raw_text is required")

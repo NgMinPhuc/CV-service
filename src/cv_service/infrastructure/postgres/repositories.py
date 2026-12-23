@@ -11,10 +11,16 @@ from typing import Any
 from pgvector import HalfVector
 from pgvector.psycopg import register_vector_async
 from psycopg import AsyncConnection
+from psycopg import errors as psycopg_errors
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
-from cv_service.domain.errors import BudgetExceededError, InvalidInputError
+from cv_service.domain.errors import (
+    BudgetExceededError,
+    InvalidInputError,
+    NotFoundError,
+    PreconditionFailedError,
+)
 from cv_service.domain.models import (
     CandidateProfile,
     ChunkRef,
@@ -56,6 +62,26 @@ def _normalize_page_size(page_size: int) -> int:
     if page_size <= 0:
         return 20
     return min(page_size, 100)
+
+
+# Longer than any access token (15 minutes) plus a running request, but not forever: if the
+# account deletion fails half-way, the surviving account must be usable again.
+_PURGE_MARK_TTL = "1 hour"
+
+
+async def _lock_and_check_not_purged(conn: AsyncConnection[Any], user_id: str) -> None:
+    """Serialize against PurgeUser for user_id and refuse writes for purged users."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))",
+            (f"user_purge:{user_id}",),
+        )
+        await cur.execute(
+            "SELECT 1 FROM purged_users WHERE user_id = %s AND purged_at > NOW() - %s::interval",
+            (user_id, _PURGE_MARK_TTL),
+        )
+        if await cur.fetchone() is not None:
+            raise PreconditionFailedError("User account has been deleted")
 
 
 class PostgresStore:
@@ -101,6 +127,7 @@ class PostgresStore:
         text_enc = self._encryptor.encrypt_text(record.extracted_text)
 
         async with pool.connection() as conn, conn.transaction():
+            await _lock_and_check_not_purged(conn, record.user_id)
             await conn.execute(
                 """
                 INSERT INTO cvs (
@@ -287,6 +314,7 @@ class PostgresStore:
             for s in record.extracted_skills
         ]
         async with pool.connection() as conn, conn.transaction():
+            await _lock_and_check_not_purged(conn, record.user_id)
             await conn.execute(
                 """
                 INSERT INTO jds (
@@ -423,6 +451,7 @@ class PostgresStore:
             for s in profile.jd_skills
         ]
         async with pool.connection() as conn, conn.transaction():
+            await _lock_and_check_not_purged(conn, profile.user_id)
             await conn.execute(
                 """
                 INSERT INTO skill_profiles (
@@ -462,6 +491,7 @@ class PostgresStore:
     ) -> int:
         pool = self._require_pool()
         async with pool.connection() as conn, conn.transaction():
+            await _lock_and_check_not_purged(conn, user_id)
             await conn.execute(
                 "DELETE FROM session_evidence WHERE session_id = %s AND user_id = %s",
                 (session_id, user_id),
@@ -553,36 +583,43 @@ class PostgresStore:
     ) -> None:
         pool = self._require_pool()
         async with pool.connection() as conn, conn.transaction():
-            for sug in suggestions:
-                orig_enc = self._encryptor.encrypt_text(sug.original_text)
-                sugg_enc = self._encryptor.encrypt_text(sug.suggested_text)
-                study_json = [_chunk_to_dict(c) for c in sug.study_materials]
-                await conn.execute(
-                    """
-                    INSERT INTO suggestions (
-                        id, user_id, cv_id, jd_id, session_id, skill_id, kind, section,
-                        original_text_enc, suggested_text_enc, rationale,
-                        evidence_quotes, study_materials, guard_status
+            await _lock_and_check_not_purged(conn, user_id)
+            try:
+                for sug in suggestions:
+                    orig_enc = self._encryptor.encrypt_text(sug.original_text)
+                    sugg_enc = self._encryptor.encrypt_text(sug.suggested_text)
+                    study_json = [_chunk_to_dict(c) for c in sug.study_materials]
+                    await conn.execute(
+                        """
+                        INSERT INTO suggestions (
+                            id, user_id, cv_id, jd_id, session_id, skill_id, kind, section,
+                            original_text_enc, suggested_text_enc, rationale,
+                            evidence_quotes, study_materials, guard_status
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        """,
+                        (
+                            sug.suggestion_id,
+                            user_id,
+                            cv_id,
+                            jd_id,
+                            session_id,
+                            sug.skill_id,
+                            sug.kind.value,
+                            sug.section.value,
+                            orig_enc,
+                            sugg_enc,
+                            sug.rationale,
+                            Jsonb(sug.evidence_quotes),
+                            Jsonb(study_json),
+                            sug.guard_status.value,
+                        ),
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    """,
-                    (
-                        sug.suggestion_id,
-                        user_id,
-                        cv_id,
-                        jd_id,
-                        session_id,
-                        sug.skill_id,
-                        sug.kind.value,
-                        sug.section.value,
-                        orig_enc,
-                        sugg_enc,
-                        sug.rationale,
-                        Jsonb(sug.evidence_quotes),
-                        Jsonb(study_json),
-                        sug.guard_status.value,
-                    ),
-                )
+            except psycopg_errors.ForeignKeyViolation as exc:
+                constraint = exc.diag.constraint_name or ""
+                if "jd_id" in constraint:
+                    raise NotFoundError("JD not found") from exc
+                raise NotFoundError("CV not found") from exc
 
     # ── UsageRepository ───────────────────────────────────────────────────────
 
@@ -660,6 +697,22 @@ class PostgresStore:
     async def purge_user(self, user_id: str) -> PurgeResult:
         pool = self._require_pool()
         async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            await cur.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                (f"user_purge:{user_id}",),
+            )
+            await cur.execute(
+                """
+                INSERT INTO purged_users (user_id, purged_at)
+                VALUES (%s, NOW())
+                ON CONFLICT (user_id) DO UPDATE SET purged_at = EXCLUDED.purged_at
+                """,
+                (user_id,),
+            )
+            await cur.execute(
+                "DELETE FROM purged_users WHERE purged_at <= NOW() - %s::interval",
+                (_PURGE_MARK_TTL,),
+            )
             await cur.execute("DELETE FROM suggestions WHERE user_id = %s", (user_id,))
             # Anonymize instead of delete: the global daily spend (NFR4 cap) must stay correct
             # after a purge, otherwise delete-account would reset the budget. Trade-off: rows
