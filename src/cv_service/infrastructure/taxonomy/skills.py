@@ -340,6 +340,63 @@ def _is_prose_false_positive(skill_id: str, text: str, match: re.Match[str]) -> 
     )
 
 
+# Subject names people type as an interview topic, written without diacritics. They are used only
+# for topics: in a CV or a JD the same words are ordinary prose.
+_TOPIC_PHRASES: dict[str, str] = {
+    "co so du lieu": "sql",
+    "csdl": "sql",
+    "huong doi tuong": "oop",
+    "mang may tinh": "networking",
+    "lap trinh mang": "networking",
+    "bao mat web": "web-security",
+    "bao mat": "web-security",
+    "security": "web-security",
+    "xss": "web-security",
+    "csrf": "web-security",
+    "kiem thu": "unit-testing",
+    "testing": "unit-testing",
+    "thiet ke he thong": "system-design",
+    "mau thiet ke": "design-patterns",
+    "cau truc du lieu": "dsa",
+    "giai thuat": "dsa",
+    "thuat toan": "dsa",
+    "da luong": "concurrency",
+    "bieu thuc chinh quy": "regex",
+    "xac thuc": "authentication",
+    "bo nho dem": "caching",
+}
+_MAX_TOPIC_CHARS = 72
+_MIN_TYPO_CHARS = 6
+_MIN_SUBSTITUTION_CHARS = 8
+
+
+def _fold(text: str) -> str:
+    """Lowercase and drop Vietnamese diacritics."""
+    decomposed = unicodedata.normalize("NFD", text.lower().replace("đ", "d"))
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
+def _is_typo_of(typed: str, term: str) -> bool:
+    """Return True for one added, missing or swapped letter, or one wrong letter in a long word.
+
+    A wrong letter in a short word is too often another word ("string" / "spring").
+    """
+    if len(typed) == len(term):
+        diffs = [i for i, (x, y) in enumerate(zip(typed, term, strict=True)) if x != y]
+        if len(diffs) == 1:
+            return len(typed) >= _MIN_SUBSTITUTION_CHARS
+        return (
+            len(diffs) == 2
+            and diffs[1] == diffs[0] + 1
+            and typed[diffs[0]] == term[diffs[1]]
+            and typed[diffs[1]] == term[diffs[0]]
+        )
+    if abs(len(typed) - len(term)) != 1:
+        return False
+    longer, shorter = (typed, term) if len(typed) > len(term) else (term, typed)
+    return any(longer[:i] + longer[i + 1 :] == shorter for i in range(len(longer)))
+
+
 class SkillTaxonomy:
     """In-memory taxonomy loaded from skills.yaml with compiled matchers."""
 
@@ -389,6 +446,34 @@ class SkillTaxonomy:
     def to_skill_ref(self, skill_id: str) -> SkillRef:
         entry = self._entries.get(skill_id)
         return SkillRef(skill_id=skill_id, name=entry.name if entry else skill_id)
+
+    def resolve_topic(self, text: str) -> list[str]:
+        """Return skills for a short typed topic that `extract_skill_ids` did not recognise.
+
+        Tries subject names first, then a single typo that points to exactly one skill.
+        """
+        folded = " ".join(_fold(text).split())
+        if not folded or len(folded) > _MAX_TOPIC_CHARS:
+            return []
+        found = [
+            skill_id
+            for phrase, skill_id in _TOPIC_PHRASES.items()
+            if skill_id in self._entries and re.search(rf"\b{re.escape(phrase)}\b", folded)
+        ]
+        if found:
+            return list(dict.fromkeys(found))
+        for word in re.findall(r"[a-z][a-z0-9.+#-]*", folded):
+            if len(word) < _MIN_TYPO_CHARS:
+                continue
+            matches = {
+                entry.skill_id
+                for entry in self._entries.values()
+                for term in (entry.skill_id, entry.name, *entry.aliases)
+                if _is_typo_of(word, term.lower())
+            }
+            if len(matches) == 1:
+                found.extend(matches)
+        return list(dict.fromkeys(found))
 
     def _has_technical_company(
         self,
