@@ -8,9 +8,57 @@ import unicodedata
 from cv_service.domain.models import RewriteDraft, SuggestionGuardStatus
 from cv_service.infrastructure.taxonomy.skills import SkillTaxonomy
 
-# Matches standalone numeric literals, versions, and metrics including technical unit suffixes
-# (e.g., 40%, 2.5x, 10k, 1,000, $500, 120ms, 50GB, v2.1, 3.11.4).
-_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_])\$?v?\d+(?:,\d{3})*(?:\.\d+)*(?:%|[A-Za-z]+)?")
+# Matches standalone numeric literals, versions, and metrics including optional space before
+# common technical units (e.g., 40%, 30 percent, 2.5x, 10k, 1,000, $500, 120 ms, 50 GB, 4 s, 2 h).
+_NUMBER_RE = re.compile(
+    r"(?<![A-Za-z0-9_])\$?v?\d+(?:,\d{3})*(?:\.\d+)*"
+    r"(?:\s*(?:%|percent\b|(?:ms|s|h|m|sec(?:ond)?s?|mins?|kb|mb|gb|tb|x|k)\b)|[A-Za-z]+)?",
+    re.IGNORECASE,
+)
+
+_NUMBER_WORDS: dict[str, str] = {
+    "zero": "0",
+    "two": "2",
+    "three": "3",
+    "four": "4",
+    "five": "5",
+    "six": "6",
+    "seven": "7",
+    "eight": "8",
+    "nine": "9",
+    "ten": "10",
+    "eleven": "11",
+    "twelve": "12",
+    "thirteen": "13",
+    "fourteen": "14",
+    "fifteen": "15",
+    "sixteen": "16",
+    "seventeen": "17",
+    "eighteen": "18",
+    "nineteen": "19",
+    "twenty": "20",
+}
+_NUMBER_WORD_RE = re.compile(
+    r"\b(" + "|".join(_NUMBER_WORDS.keys()) + r")\b",
+    re.IGNORECASE,
+)
+
+# Known tech short forms <-> full names so expanding/abbreviating is not flagged as missing/added.
+_SHORT_FORM_EXPANSIONS: dict[str, tuple[str, ...]] = {
+    "ci": ("continuous integration",),
+    "cd": ("continuous delivery", "continuous deployment"),
+    "cicd": ("continuous integration", "continuous delivery", "continuous deployment"),
+    "js": ("javascript",),
+    "ts": ("typescript",),
+    "k8s": ("kubernetes",),
+    "pg": ("postgresql", "postgres"),
+    "postgres": ("postgresql",),
+    "ml": ("machine learning",),
+    "ai": ("artificial intelligence",),
+    "db": ("database",),
+    "ui": ("user interface",),
+    "ux": ("user experience",),
+}
 
 _INTERNAL_IDENTIFIER_RE = re.compile(
     r"\b(?:allowed_skill_ids|skill_id|evidence_quotes|original_text|"
@@ -75,9 +123,10 @@ _HEDGE_GROUPS: tuple[re.Pattern[str], ...] = (
     re.compile(
         r"(?i)(?:\binvolved\s+in\b|\bhelp(?:ed|ing)?\b|\bassist(?:ed|ing)?\b|"
         r"\bcontribut(?:ed|ing|e)\b|\bparticipat(?:ed|ing|e)\b|\bsupport(?:ed|ing)?\b|"
-        r"\bcollaborat(?:ed|ing|e)\b|\bco-(?:developed|authored|built|led)\b|"
-        r"\bworked\s+with\b|\bpart\s+of\b|"
-        r"\btham\s+gia\b|\bhỗ\s+trợ\b|\bphụ\b|\bphối\s+hợp\b|\bđóng\s+góp\b|\bcùng\b)"
+        r"\bcollaborat(?:ed|ing|e)\b|\bpartner(?:ed|ing|s)?\b|"
+        r"\b(?:took|take|taking)\s+part\b|\bco-(?:developed|authored|built|led)\b|"
+        r"\bworked\s+with\b|\bpart\s+of\b|\bjoined\s+the\s+team\b|"
+        r"\btham\s+gia\b|\bhỗ\s+trợ\b|\bphụ(?!\s+trách)\b|\bphối\s+hợp\b|\bđóng\s+góp\b|\bcùng\b)"
     ),
     # Group 2: Basic / introductory / prototype scope
     re.compile(
@@ -85,24 +134,165 @@ _HEDGE_GROUPS: tuple[re.Pattern[str], ...] = (
         r"\bprototype\b|\bmvp\b|\bproof\s+of\s+concept\b|\bpoc\b|"
         r"\bcơ\s+bản\b|\bđơn\s+giản\b|\bsơ\s+bộ\b)"
     ),
-    # Group 3: In-progress / ongoing work
+    # Group 3: In-progress / ongoing / learning / course / workshop
     re.compile(
         r"(?i)(?:\bin\s+progress\b|\bongoing\b|\bcurrently\b|\bunder\s+development\b|"
-        r"\bwip\b|\bworking\s+on\b|\bđang\b)"
+        r"\bwip\b|\bworking\s+on\b|\blearn(?:ed|ing)?\b|\bstud(?:ied|ying)\b|"
+        r"\bexplor(?:ed|ing)\b|\battended\b|\bcourse\b|\bworkshop\b|"
+        r"\bđang\b|\btìm\s+hiểu\b|\bhọc\b|\bkhóa\s+học\b)"
     ),
     # Group 4: Not-yet / unlaunched caveats
     re.compile(
         r"(?i)(?:\bnot\s+yet\b|\bunreleased\b|\bunpublished\b|\bpending\b|"
         r"\bpre-?launch\b|\bchưa\b)"
     ),
+    # Group 5: Intern / trainee status
+    re.compile(
+        r"(?i)(?:\bintern(?:ship)?\b|\btrainee\b|\bapprentice\b|\bthực\s+tập(?:\s+sinh)?\b)"
+    ),
 )
+
+# Semantic families for inflation detection: a rewrite is flagged only if its family is absent
+# from the source (baseline_text), comparing meanings across tenses, nouns, and EN/VN.
+_INFLATION_FAMILIES: tuple[tuple[str, re.Pattern[str], SuggestionGuardStatus], ...] = (
+    (
+        "lead",
+        re.compile(
+            r"(?i)\b(?:lead(?:s|ing|er|ership)?|led|head(?:ed|ing)?|spearhead(?:ed|ing)?|"
+            r"direct(?:ed|ing)?|chair(?:ed|ing)?|"
+            r"dẫn\s+dắt|trưởng\s+nhóm|chủ\s+trì|lãnh\s+đạo|chỉ\s+đạo)\b"
+        ),
+        SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM,
+    ),
+    (
+        "manage",
+        re.compile(
+            r"(?i)\b(?:manag(?:e|es|ed|ing|er|ement)|own(?:s|ed|ing|ership)|"
+            r"(?:took|take|taking)\s+ownership|responsible\s+for|in\s+charge\s+of|"
+            r"overs(?:aw|ee|eeing|een)|coordinat(?:e|es|ed|ing)|hir(?:e|ed|ing)|"
+            r"quản\s+lý|phụ\s+trách|đảm\s+nhiệm|điều\s+phối)\b"
+        ),
+        SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM,
+    ),
+    (
+        "architect",
+        re.compile(
+            r"(?i)\b(?:architect(?:s|ed|ing|ure)?|kiến\s+trúc\s+sư|thiết\s+kế\s+kiến\s+trúc)\b"
+        ),
+        SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM,
+    ),
+    (
+        "seniority",
+        re.compile(r"(?i)\b(?:senior|sr\.?|staff|principal|director|vp|chief|head\s+of)\b"),
+        SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM,
+    ),
+    (
+        "org_scope",
+        re.compile(
+            r"(?i)\b(?:company-?wide|org-?wide|whole\s+company|entire\s+company|enterprise|"
+            r"established\s+the\s+company)\b"
+        ),
+        SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM,
+    ),
+    (
+        "solo",
+        re.compile(
+            r"(?i)\b(?:alone|by\s+myself|independently|single-?handedly|solely|"
+            r"một\s+mình|tự\s+(?:xây\s+dựng|phát\s+triển|làm|thiết\s+kế|triển\s+khai))\b"
+        ),
+        SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM,
+    ),
+    (
+        "production",
+        re.compile(r"(?i)\b(?:prod|production(?:-grade)?|live)\b"),
+        SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM,
+    ),
+    (
+        "certified",
+        re.compile(r"(?i)\b(?:certified|certifications?)\b"),
+        SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM,
+    ),
+    (
+        "expert",
+        re.compile(r"(?i)\b(?:expert|highly\s+proficient|mastery|thành\s+thạo)\b"),
+        SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM,
+    ),
+    (
+        "award",
+        re.compile(r"(?i)\b(?:award(?:-winning)?)\b"),
+        SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM,
+    ),
+    (
+        "commercial",
+        re.compile(r"(?i)\b(?:commercial)\b"),
+        SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM,
+    ),
+    (
+        "double",
+        re.compile(
+            r"(?i)\b(?:doubl(?:e|es|ed|ing)|tripl(?:e|es|ed|ing)|halv(?:e|es|ed|ing)|"
+            r"by\s+half|2x|3x|gấp\s+(?:đôi|ba|nhiều\s+lần))\b"
+        ),
+        SuggestionGuardStatus.DOWNGRADED_METRICS,
+    ),
+    (
+        "scale",
+        re.compile(
+            r"(?i)\b(?:millions?|thousands?|hundreds?|dozens?|billions?|"
+            r"large\s+user\s+base|highly\s+scalable|extensively|substantially|"
+            r"significantly|dramatically|massively|"
+            r"hàng\s+(?:nghìn|ngàn|triệu|trăm|chục|loạt))\b"
+        ),
+        SuggestionGuardStatus.DOWNGRADED_METRICS,
+    ),
+)
+
+# S8(c): Genuine negation (excluding "not only ... but also" and "không cần") and clear reversal.
+_NEGATION_RE = re.compile(
+    r"(?i)\b(?:did\s+not|didn['’]t|do\s+not|don['’]t|never|no\s+longer|chưa)\b"
+)
+_DECREASE_RE = re.compile(
+    r"(?i)\b(?:reduc(?:ed|ing|e)|cut|lower(?:ed|ing)?|decreas(?:ed|ing|e)|"
+    r"minimi[sz](?:ed|ing|e)|giảm)\b"
+)
+_INCREASE_RE = re.compile(
+    r"(?i)\b(?:increas(?:ed|ing|e)|rais(?:ed|ing|e)|grow(?:n|ing)?|grew|"
+    r"boost(?:ed|ing)?|tăng)\b"
+)
+_FROM_TO_RE = re.compile(
+    r"(?i)\bfrom\s+(\$?v?\d+(?:,\d{3})*(?:\.\d+)*\s*(?:%|ms|s|h|m|gb|mb|kb|tb|x|k)?)\s+"
+    r"to\s+(\$?v?\d+(?:,\d{3})*(?:\.\d+)*\s*(?:%|ms|s|h|m|gb|mb|kb|tb|x|k)?)"
+)
+_X_OF_Y_RE = re.compile(r"(?i)\b(\d+(?:,\d{3})*)\s+of\s+(\d+(?:,\d{3})*)\b")
+
+
+def _normalize_number_token(raw: str) -> str:
+    """Normalize equivalent numeric formats (900 ms -> 900ms, 30 percent -> 30%, 10k -> 10000)."""
+    tok = re.sub(r"\s+", "", raw.replace(",", "").lower())
+    if tok.endswith("percent"):
+        tok = tok[: -len("percent")] + "%"
+    elif re.fullmatch(r"\d+(?:\.\d+)?k", tok):
+        val = float(tok[:-1]) * 1000
+        tok = str(int(val)) if val.is_integer() else str(val)
+    return tok
+
+
+def _extract_number_sequence(text: str) -> list[str]:
+    """Extract normalized numeric tokens in order of appearance."""
+    if not text:
+        return []
+    items: list[tuple[int, str]] = []
+    for m in _NUMBER_RE.finditer(text):
+        items.append((m.start(), _normalize_number_token(m.group(0))))
+    for m in _NUMBER_WORD_RE.finditer(text):
+        items.append((m.start(), _NUMBER_WORDS[m.group(1).lower()]))
+    items.sort(key=lambda kv: kv[0])
+    return [tok for _, tok in items]
 
 
 def extract_numbers(text: str) -> set[str]:
     """Extract normalized numeric/version/metric tokens from text."""
-    if not text:
-        return set()
-    return {m.group(0).replace(",", "").lower() for m in _NUMBER_RE.finditer(text)}
+    return set(_extract_number_sequence(text))
 
 
 def is_vietnamese(text: str) -> bool:
@@ -164,13 +354,31 @@ def _extract_proper_names(text: str) -> set[str]:
         if len(tok) >= 2 and tok not in _PROPER_NAME_STOPWORDS:
             names.add(tok)
     for m in _CAP_WORD_RE.finditer(normalized):
+        word = m.group(1)
+        if not word[0].isupper():
+            continue
         prefix = normalized[: m.start()]
         if _SENTENCE_START_RE.search(prefix):
             continue
-        tok = _normalize_token(m.group(1))
+        tok = _normalize_token(word)
         if len(tok) >= 2 and tok not in _PROPER_NAME_STOPWORDS:
             names.add(tok)
     return names
+
+
+def _name_matches_text(name: str, norm_text: str, tokens: set[str], compact: str) -> bool:
+    """Return True if a proper name or its known short/long form appears in target text."""
+    if (_token_variants(name) & tokens) or name in compact:
+        return True
+    for expanded in _SHORT_FORM_EXPANSIONS.get(name, ()):
+        if expanded in norm_text:
+            return True
+    for short, expansions in _SHORT_FORM_EXPANSIONS.items():
+        if (name in expansions or any(name == _normalize_token(e) for e in expansions)) and (
+            short in tokens or short in compact
+        ):
+            return True
+    return False
 
 
 def _missing_proper_names(original: str, suggested: str) -> bool:
@@ -188,10 +396,61 @@ def _missing_proper_names(original: str, suggested: str) -> bool:
         return False
     sugg_tokens = {_normalize_token(t) for t in norm_sugg_text.split() if t}
     sugg_compact = norm_sugg_text.replace(" ", "")
-    for name in required_names:
-        variants = _token_variants(name)
-        if not (variants & sugg_tokens) and name not in sugg_compact:
-            return True
+    return any(
+        not _name_matches_text(name, norm_sugg_text, sugg_tokens, sugg_compact)
+        for name in required_names
+    )
+
+
+def _added_proper_names(baseline: str, suggested: str) -> bool:
+    """Return True if suggested introduces a technology-looking proper name not in baseline."""
+    sugg_names = _extract_proper_names(suggested)
+    if not sugg_names:
+        return False
+    norm_base = _normalize_for_match(baseline)
+    base_tokens = {_normalize_token(t) for t in norm_base.split() if t}
+    base_compact = norm_base.replace(" ", "")
+    return any(
+        not _name_matches_text(name, norm_base, base_tokens, base_compact) for name in sugg_names
+    )
+
+
+def _check_inflation_families(baseline: str, suggested: str) -> SuggestionGuardStatus | None:
+    """Return a DOWNGRADED_* status if suggested enters an inflation family absent from baseline."""
+    base_nfc = unicodedata.normalize("NFC", baseline)
+    sugg_nfc = unicodedata.normalize("NFC", suggested)
+    for _name, pattern, status in _INFLATION_FAMILIES:
+        if pattern.search(sugg_nfc) and not pattern.search(base_nfc):
+            return status
+    return None
+
+
+def _reversed_direction_or_negation(original: str, suggested: str) -> bool:
+    """Return True if negation, increase/decrease direction, or a from-A-to-B pair flipped."""
+    orig_nfc = unicodedata.normalize("NFC", original)
+    sugg_nfc = unicodedata.normalize("NFC", suggested)
+    if _NEGATION_RE.search(orig_nfc) and not _NEGATION_RE.search(sugg_nfc):
+        return True
+    orig_dec = bool(_DECREASE_RE.search(orig_nfc))
+    orig_inc = bool(_INCREASE_RE.search(orig_nfc))
+    sugg_dec = bool(_DECREASE_RE.search(sugg_nfc))
+    sugg_inc = bool(_INCREASE_RE.search(sugg_nfc))
+    if (orig_dec and not orig_inc and sugg_inc and not sugg_dec) or (
+        orig_inc and not orig_dec and sugg_dec and not sugg_inc
+    ):
+        return True
+    for pair_re in (_FROM_TO_RE, _X_OF_Y_RE):
+        orig_pairs = {
+            (_normalize_number_token(m.group(1)), _normalize_number_token(m.group(2)))
+            for m in pair_re.finditer(orig_nfc)
+        }
+        sugg_pairs = {
+            (_normalize_number_token(m.group(1)), _normalize_number_token(m.group(2)))
+            for m in pair_re.finditer(sugg_nfc)
+        }
+        for a, b in orig_pairs:
+            if a != b and (b, a) in sugg_pairs:
+                return True
     return False
 
 
@@ -233,7 +492,17 @@ def check_draft_code_guard(
             return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM
 
         original_numbers = extract_numbers(draft.original_text)
-        if original_numbers - suggested_numbers:
+        missing_numbers = original_numbers - suggested_numbers
+        # Allow "2x" <-> "doubled" / "3x" <-> "tripled" semantic equivalence.
+        if (
+            missing_numbers == {"2x"}
+            and re.search(r"(?i)\bdoubl(?:e|es|ed|ing)\b", draft.suggested_text)
+        ) or (
+            missing_numbers == {"3x"}
+            and re.search(r"(?i)\btripl(?:e|es|ed|ing)\b", draft.suggested_text)
+        ):
+            missing_numbers = set()
+        if missing_numbers:
             return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM
 
         original_skills = set(taxonomy.extract_skill_ids(draft.original_text))
@@ -245,6 +514,16 @@ def check_draft_code_guard(
 
         if _strengthened_hedges(draft.original_text, draft.suggested_text):
             return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM
+
+        inflation_status = _check_inflation_families(baseline_text, draft.suggested_text)
+        if inflation_status is not None:
+            return inflation_status
+
+        if _reversed_direction_or_negation(draft.original_text, draft.suggested_text):
+            return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM
+
+        if _added_proper_names(baseline_text, draft.suggested_text):
+            return SuggestionGuardStatus.DOWNGRADED_HALLUCINATION
 
     # 4) Rationale must be user-facing and never leak internal field names.
     if draft.rationale and _INTERNAL_IDENTIFIER_RE.search(draft.rationale):

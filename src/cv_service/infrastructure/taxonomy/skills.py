@@ -59,6 +59,43 @@ class _ProseRejectRule:
     reject_lowercase_non_list: bool = False
 
 
+# Skills whose short/common surface forms are ambiguous in ordinary prose and require
+# technical company (another taxonomy skill or a nearby technical keyword) to match.
+_AMBIGUOUS_SURFACE_TERMS: dict[str, frozenset[str]] = {
+    "r-lang": frozenset({"r"}),
+    "go": frozenset({"go"}),
+    "spring": frozenset({"spring"}),
+    "spark": frozenset({"spark"}),
+    "ruby-on-rails": frozenset({"rails"}),
+    "maven": frozenset({"maven"}),
+    "express": frozenset({"express"}),
+    "networking": frozenset({"networking"}),
+    "swift": frozenset({"swift"}),
+    "react": frozenset({"react"}),
+    "boost": frozenset({"boost"}),
+    "backbone": frozenset({"backbone"}),
+    "beam": frozenset({"beam"}),
+    "ray": frozenset({"ray"}),
+}
+
+_COMPETENCE_BEFORE_RE = re.compile(
+    r"(?i)\b(?:experience\s+(?:with|in)|years?\s+of(?:\s+[\w/]+){0,2}|"
+    r"proficient\s+(?:in|with)|skilled\s+(?:in|with)|knowledge\s+of|"
+    r"strong(?:\s+[\w/]+)?|familiar(?:ity)?\s+with|hands-on(?:\s+experience)?\s+(?:in|with)|"
+    r"exposure\s+to|using|written\s+in|built\s+(?:with|in)|developed\s+(?:with|in)|"
+    r"kinh\s+nghiệm(?:\s+sử\s+dụng|\s+với|\s+làm\s+việc\s+với)?|"
+    r"biết(?:\s+dùng|\s+sử\s+dụng)?|thành\s+thạo|sử\s+dụng|nắm\s+vững)\s+(?:[\w/+.#-]+\s+){0,2}$"
+)
+_TIGHT_TECH_ADJACENT_RE = re.compile(
+    r"(?i)(?:^|\b)(?:developer|engineer|programming|language|framework|library|"
+    r"backend|frontend|components?|microservices?|etl|ios|android|dashboard|stack|skills?|"
+    r"cloud|vpc|vpcs|compute|storage|infrastructure|private|tcp|udp|dns|vpn|firewall|routing|"
+    r"giao\s+diện|lập\s+trình)\b"
+)
+_SENTENCE_START_SKILL_RE = re.compile(r"(?:^|[\n.!?:•*▪◦–—|(/])\s*$")
+_BULLET_STRIP_RE = re.compile(r"^[\s\-*•▪◦–—]+|[\s:;,.]+$")
+
+
 # Reject clear ordinary-English prose uses of skill names while matching by default.
 _PROSE_REJECT_RULES: dict[str, _ProseRejectRule] = {
     "go": _ProseRejectRule(
@@ -66,35 +103,35 @@ _PROSE_REJECT_RULES: dict[str, _ProseRejectRule] = {
         before=re.compile(r"(?i)\b(?:to|will|can|you|we|as\s+you|let['’]s|on\s+the|good\s+to)\s+$"),
         after=re.compile(
             r"(?i)^\s+(?:above|ahead|beyond|back|deep|deeper|further|live|through|"
-            r"the\s+extra|wrong|for\s+it)\b"
+            r"the\s+extra|wrong|for\s+it|to\s+market)\b"
         ),
         lowercase_after=re.compile(r"(?i)^\s+to\b"),
     ),
     "react": _ProseRejectRule(
         term="react",
         before=re.compile(r"(?i)\b(?:we|they|you|to|will|can|should|must)\s+$"),
-        after=re.compile(r"(?i)^\s+(?:to|quickly|fast|rapidly|immediately)\b"),
-        lowercase_only=True,
+        after=re.compile(r"(?i)^\s+(?:quickly|fast|rapidly|immediately)\b"),
+        lowercase_after=re.compile(r"(?i)^\s+to\b"),
     ),
     "express": _ProseRejectRule(
         term="express",
         after=re.compile(
             r"(?i)^\s+(?:interest|your(?:self)?|their|our|his|her|my|written|consent|"
-            r"opinions?|views?|ideas?|concerns?|gratitude|thanks|feelings?)\b"
+            r"opinions?|views?|ideas?|concerns?|gratitude|thanks|feelings?|who|what|how)\b"
         ),
     ),
     "spring": _ProseRejectRule(
         term="spring",
         before=re.compile(r"(?i)\b(?:in\s+the|this|next|last|every|during)\s+$"),
         after=re.compile(
-            r"(?i)^\s+(?:20\d{2}|semester|internship|term|quarter|break|cohort|class)\b"
+            r"(?i)^(?:\s*/\s*summer\b|\s+(?:20\d{2}|semester|internship|term|quarter|break|cohort|class)\b)"
         ),
     ),
     "swift": _ProseRejectRule(
         term="swift",
         after=re.compile(
-            r"(?i)^\s+(?:response|action|resolution|delivery|decisions?|execution|"
-            r"turnaround|recovery)\b"
+            r"(?i)^(?:,?\s+(?:decisive|response|action|resolution|delivery|decisions?|execution|"
+            r"turnaround|recovery))\b"
         ),
     ),
     "spark": _ProseRejectRule(
@@ -121,8 +158,21 @@ _PROSE_REJECT_RULES: dict[str, _ProseRejectRule] = {
         term="beam",
         reject_lowercase_non_list=True,
     ),
+    "maven": _ProseRejectRule(
+        term="maven",
+        after=re.compile(r"(?i)^\s+and\s+parental\s+leave\b"),
+    ),
+    "networking": _ProseRejectRule(
+        term="networking",
+        after=re.compile(r"(?i)^\s+(?:events?|opportunities?|sessions?|groups?|mixers?|with)\b"),
+    ),
+    "ray": _ProseRejectRule(
+        term="ray",
+        after=re.compile(r"(?i)^\s+of\b"),
+    ),
     "r-lang": _ProseRejectRule(
         term="r",
+        before=re.compile(r"(?i)\b(?:nhóm|group|team|vitamin|class|type|grade|category)\s+$"),
         after=re.compile(
             r"^(?:\s*&\s*[Dd]\b|"
             r"\.?\s+(?!(?:Programming|Language|Studio|Shiny|Markdown|Packages?|Scripts?|"
@@ -161,22 +211,50 @@ _REQUIRED_HEADING_RE = re.compile(
     r"yêu\s+cầu(?:\s+(?:công\s+việc|ứng\s+viên|chuyên\s+môn))?|"
     r"mô\s+tả\s+công\s+việc|nhiệm\s+vụ|trách\s+nhiệm)\b"
 )
+_BENEFITS_HEADING_RE = re.compile(
+    r"(?i)^(?:benefits(?:\s+and\s+perks)?|perks(?:\s+and\s+benefits)?|"
+    r"what\s+we\s+offer|why\s+join\s+us|compensation(?:\s+and\s+benefits)?|"
+    r"our\s+(?:benefits|perks)|employee\s+benefits|"
+    r"quyền\s+lợi(?:\s+(?:ứng\s+viên|của\s+bạn|khi\s+gia\s+nhập))?|"
+    r"phúc\s+lợi(?:\s+và\s+đãi\s+ngộ)?|chế\s+độ\s+đãi\s+ngộ)\b"
+)
 _INLINE_OPTIONAL_RE = re.compile(
     r"(?i)\b(?:nice\s+to\s+have|preferred|bonus|a\s+plus|optional|familiarity\s+with|"
-    r"exposure\s+to|ưu\s+tiên)\b"
+    r"exposure\s+to|ưu\s+tiên|là\s+lợi\s+thế|lợi\s+thế)\b"
 )
 _EXPLICIT_NOT_REQUIRED_RE = re.compile(
     r"(?i)\b(?:not\s+(?:required|needed|necessary|mandatory)|"
+    r"(?:you\s+)?do(?:n['’]t|\s+not)\s+need\b|"
     r"no\s+(?:prior\s+|direct\s+)?(?:experience|expertise|background|knowledge)\s+"
     r"(?:is\s+)?(?:required|needed|necessary)|"
-    r"không\s+(?:yêu\s+cầu|bắt\s+buộc|cần))\b"
+    r"no\s+(?:[\w/+#.-]+\s+){1,4}?(?:needed|required|necessary|mandatory)|"
+    r"không\s+(?:yêu\s+cầu|bắt\s+buộc|cần(?:\s+thiết)?|đòi\s+hỏi)|"
+    r"(?:không|chưa)\s+(?:biết|có)\b[^.;!?\n]{0,40}\b(?:cũng\s+được|không\s+sao))\b"
 )
 _INTRO_SECTION_WEIGHT = 0.3
 _NOT_REQUIRED_WEIGHT = 0.2
 
-_YEARS_EXP_RE = re.compile(
-    r"(?i)\b(\d{1,2})\s*(?:\+|plus|\s*-\s*(\d{1,2})|\s+to\s+(\d{1,2}))?\s*"
+_YEARS_EXP_EN_RE = re.compile(
+    r"(?i)\b(?:(?:at\s+least|minimum(?:\s+of)?|min\.?)\s+)?"
+    r"(\d{1,2})\s*(?:\+|plus|\s*-\s*(\d{1,2})|\s+to\s+(\d{1,2}))?\s*"
     r"(?:years?|yrs?)\s+(?:of\s+)?(?:[\w/]+\s+){0,3}?(?:experience|exp)\b"
+)
+_YEARS_EXP_VN_RE = re.compile(
+    r"(?i)(?:\b(?:tối\s+thiểu|ít\s+nhất|từ|trên)\s+)?"
+    r"\b(\d{1,2})\s*(?:\+|\s*-\s*(\d{1,2})|\s+đến\s+(\d{1,2}))?\s*"
+    r"năm(?:\s+\S+){0,3}?\s+kinh\s+nghiệm\b"
+)
+_COMPANY_AGE_CONTEXT_RE = re.compile(
+    r"(?i)\b(?:(?:our|the)\s+(?:company|firm|organization|agency|business|team)\s+"
+    r"(?:has|brings|boasts|with)|founded|established|in\s+business|"
+    r"công\s+ty\s+(?:chúng\s+tôi\s+)?(?:có|đã\s+có|với))\b"
+)
+_OTHER_PERSON_SENIORITY_RE = re.compile(
+    r"(?i)(?:(?:mentored|coached|guided|supervised|managed|led)\s+by|"
+    r"(?:report(?:s|ing)?|work(?:s|ing)?|collaborat(?:e|es|ing)|partner(?:s|ing)?|"
+    r"pair(?:s|ing)?)\s+(?:directly\s+)?(?:to|with|alongside)|"
+    r"(?:được\s+hướng\s+dẫn\s+bởi|báo\s+cáo\s+cho|làm\s+việc\s+cùng|phối\s+hợp\s+với))\s+"
+    r"(?:(?:a|an|our|the|các)\s+)?(?:[\w-]+\s+){0,2}$"
 )
 _SENIOR_KW_RE = re.compile(r"(?i)\b(?:senior|sr\.?|staff|principal|lead|architect)\b")
 _MID_KW_RE = re.compile(r"(?i)\b(?:mid[\s-]?level|middle|intermediate)\b")
@@ -224,10 +302,16 @@ def _is_prose_false_positive(skill_id: str, text: str, match: re.Match[str]) -> 
 
     before = text[: match.start()]
     after = text[match.end() :]
-    if _LIST_ADJACENT_BEFORE_RE.search(before) or _LIST_ADJACENT_AFTER_RE.match(after):
-        return False
-    if rule.reject_lowercase_non_list and token.islower():
-        return not bool(re.search(r"(?i)\bapache\s+$", before))
+    if (
+        rule.reject_lowercase_non_list
+        and token.islower()
+        and not (
+            _LIST_ADJACENT_BEFORE_RE.search(before)
+            or _LIST_ADJACENT_AFTER_RE.match(after)
+            or re.search(r"(?i)\bapache\s+$", before)
+        )
+    ):
+        return True
     if rule.lowercase_only and not token.islower():
         return False
     if rule.before is not None and rule.before.search(before):
@@ -289,19 +373,74 @@ class SkillTaxonomy:
         entry = self._entries.get(skill_id)
         return SkillRef(skill_id=skill_id, name=entry.name if entry else skill_id)
 
+    def _has_technical_company(
+        self,
+        skill_id: str,
+        normalized_text: str,
+        match: re.Match[str],
+    ) -> bool:
+        """Return True if an ambiguous skill token is standalone, capitalized mid-sentence,
+        preceded by a competence phrase, or accompanied by another skill."""
+        line_start = normalized_text.rfind("\n", 0, match.start()) + 1
+        line_end = normalized_text.find("\n", match.end())
+        if line_end == -1:
+            line_end = len(normalized_text)
+        line = normalized_text[line_start:line_end]
+
+        token = match.group(0)
+        # 1) Standalone line / bullet / short topic (e.g. "React", "- Go", "* Spring", "R")
+        if _BULLET_STRIP_RE.sub("", line).lower() == token.lower():
+            return True
+
+        before_line = normalized_text[line_start : match.start()]
+        after_line = normalized_text[match.end() : line_end]
+
+        # 2) Competence phrase right before the token (EN + VN)
+        if _COMPETENCE_BEFORE_RE.search(before_line[-45:]):
+            return True
+
+        # 3) Capitalized form in the middle of a sentence is mostly the skill
+        if token[0].isupper() and not _SENTENCE_START_SKILL_RE.search(before_line):
+            return True
+
+        # 4) Tight tech-compound word immediately adjacent (e.g. "Go developer", "react components")
+        tight_window = f"{before_line[-25:]} {after_line[:25]}"
+        if _TIGHT_TECH_ADJACENT_RE.search(tight_window):
+            return True
+
+        # 5) Another taxonomy skill in the same list/window
+        win_start = max(line_start, match.start() - 40)
+        win_end = min(line_end, match.end() + 40)
+        window = normalized_text[win_start:win_end]
+        for other_id, other_pat in self._compiled:
+            if other_id == skill_id:
+                continue
+            for other_m in other_pat.finditer(window):
+                if not _is_prose_false_positive(other_id, window, other_m):
+                    return True
+        return False
+
     def _valid_matches(
         self,
         skill_id: str,
         pattern: re.Pattern[str],
         normalized_text: str,
     ) -> list[re.Match[str]]:
-        if skill_id not in _PROSE_REJECT_RULES:
+        ambiguous_terms = _AMBIGUOUS_SURFACE_TERMS.get(skill_id)
+        if skill_id not in _PROSE_REJECT_RULES and ambiguous_terms is None:
             return list(pattern.finditer(normalized_text))
-        return [
-            m
-            for m in pattern.finditer(normalized_text)
-            if not _is_prose_false_positive(skill_id, normalized_text, m)
-        ]
+        valid: list[re.Match[str]] = []
+        for m in pattern.finditer(normalized_text):
+            if _is_prose_false_positive(skill_id, normalized_text, m):
+                continue
+            if (
+                ambiguous_terms is not None
+                and m.group(0).lower() in ambiguous_terms
+                and not self._has_technical_company(skill_id, normalized_text, m)
+            ):
+                continue
+            valid.append(m)
+        return valid
 
     def extract_skill_ids(self, text: str) -> list[str]:
         """Extract sorted, deduplicated canonical skill IDs mentioned in text."""
@@ -310,13 +449,10 @@ class SkillTaxonomy:
         normalized = unicodedata.normalize("NFC", text)
         found: list[str] = []
         for skill_id, pattern in self._compiled:
-            if skill_id not in _PROSE_REJECT_RULES:
+            if skill_id not in _PROSE_REJECT_RULES and skill_id not in _AMBIGUOUS_SURFACE_TERMS:
                 if pattern.search(normalized):
                     found.append(skill_id)
-            elif any(
-                not _is_prose_false_positive(skill_id, normalized, m)
-                for m in pattern.finditer(normalized)
-            ):
+            elif self._valid_matches(skill_id, pattern, normalized):
                 found.append(skill_id)
         return sorted(set(found))
 
@@ -327,15 +463,38 @@ class SkillTaxonomy:
         raw_text: str,
         requested_level: SkillLevel,
     ) -> SkillLevel:
-        """Infer seniority level from JD years of experience / keywords; request level wins."""
+        """Infer seniority level from JD title, years of experience, and keywords."""
         if requested_level != SkillLevel.UNSPECIFIED:
             return requested_level
 
+        # 1) Explicit seniority keyword in the job title wins over years/body.
+        combined_title = unicodedata.normalize("NFC", title.strip())
+        if _SENIOR_KW_RE.search(combined_title):
+            return SkillLevel.SENIOR
+        if _JUNIOR_KW_RE.search(combined_title):
+            return SkillLevel.JUNIOR
+        if _MID_KW_RE.search(combined_title):
+            return SkillLevel.MID
+
+        normalized_text = unicodedata.normalize("NFC", raw_text)
+
+        # 2) Applicant years of experience (English + Vietnamese), excluding company age.
         years_candidates: list[int] = []
-        for match in _YEARS_EXP_RE.finditer(raw_text):
-            low = int(match.group(1))
-            high = int(match.group(2) or match.group(3) or low)
-            years_candidates.append(max(low, high))
+        for years_re in (_YEARS_EXP_EN_RE, _YEARS_EXP_VN_RE):
+            for match in years_re.finditer(normalized_text):
+                sent_start = (
+                    max(
+                        normalized_text.rfind("\n", 0, match.start()),
+                        normalized_text.rfind(".", 0, match.start()),
+                    )
+                    + 1
+                )
+                context = normalized_text[max(sent_start, match.start() - 100) : match.end()]
+                if _COMPANY_AGE_CONTEXT_RE.search(context):
+                    continue
+                low = int(match.group(1))
+                high = int(match.group(2) or match.group(3) or low)
+                years_candidates.append(max(low, high))
 
         if years_candidates:
             max_years = max(years_candidates)
@@ -345,17 +504,12 @@ class SkillTaxonomy:
                 return SkillLevel.MID
             return SkillLevel.JUNIOR
 
-        combined_title = title.strip()
-        if _SENIOR_KW_RE.search(combined_title):
-            return SkillLevel.SENIOR
-        if _JUNIOR_KW_RE.search(combined_title):
-            return SkillLevel.JUNIOR
-        if _MID_KW_RE.search(combined_title):
-            return SkillLevel.MID
-
-        if _SENIOR_KW_RE.search(raw_text):
-            return SkillLevel.SENIOR
-        if _JUNIOR_KW_RE.search(raw_text):
+        # 3) Body seniority keywords, ignoring references to other people's seniority.
+        for m in _SENIOR_KW_RE.finditer(normalized_text):
+            prefix = normalized_text[max(0, m.start() - 60) : m.start()]
+            if not _OTHER_PERSON_SENIORITY_RE.search(prefix):
+                return SkillLevel.SENIOR
+        if _JUNIOR_KW_RE.search(normalized_text):
             return SkillLevel.JUNIOR
         return SkillLevel.MID
 
@@ -380,6 +534,7 @@ class SkillTaxonomy:
         )
         in_intro_section = has_required_heading
         in_optional_section = False
+        in_benefits_section = False
         explicitly_not_required: set[str] = set()
         # Track inline acronyms introduced in the JD, e.g. "machine learning (ML)".
         inline_acronyms: dict[str, str] = {}
@@ -395,15 +550,26 @@ class SkillTaxonomy:
                     inline_acronyms[m.group(1)] = prefix_skills[0]
 
             heading = _normalize_heading(line)
+            if _BENEFITS_HEADING_RE.match(heading):
+                in_benefits_section = True
+                in_intro_section = False
+                in_optional_section = False
+                continue
             if _ABOUT_COMPANY_HEADING_RE.match(heading):
+                in_benefits_section = False
                 in_intro_section = True
                 in_optional_section = False
             elif _NICE_TO_HAVE_HEADING_RE.match(heading):
+                in_benefits_section = False
                 in_intro_section = False
                 in_optional_section = True
             elif _REQUIRED_HEADING_RE.match(heading):
+                in_benefits_section = False
                 in_intro_section = False
                 in_optional_section = False
+
+            if in_benefits_section:
+                continue
 
             # Detect clauses that explicitly state a skill is not required.
             for clause in re.split(r"[.;!?,]+|\b(?:but|nhưng)\b", line):
@@ -414,15 +580,28 @@ class SkillTaxonomy:
                             explicitly_not_required.add(mapped_sid)
 
             if in_intro_section:
-                line_weight = _INTRO_SECTION_WEIGHT
-            elif in_optional_section or _INLINE_OPTIONAL_RE.search(line):
-                line_weight = 0.5
+                for skill_id in self.extract_skill_ids(line):
+                    weights[skill_id] = max(weights.get(skill_id, 0.0), _INTRO_SECTION_WEIGHT)
+            elif in_optional_section:
+                for skill_id in self.extract_skill_ids(line):
+                    weights[skill_id] = max(weights.get(skill_id, 0.0), 0.5)
+            elif _INLINE_OPTIONAL_RE.search(line):
+                # Split into independent clauses so "X is a plus, Y and Z are must-have"
+                # only lowers X to 0.5 while keeping Y and Z at 1.0.
+                clauses = re.split(
+                    r"(?:[.!?](?:\s+|$)|;+)|"
+                    r",\s+(?=[^,]*\b(?:must|required|mandatory|essential|preferably|bắt\s+buộc)\b)|"
+                    r"\b(?:but|while|whereas|nhưng|còn)\b",
+                    line,
+                    flags=re.IGNORECASE,
+                )
+                for clause in clauses:
+                    clause_weight = 0.5 if _INLINE_OPTIONAL_RE.search(clause) else 1.0
+                    for skill_id in self.extract_skill_ids(clause):
+                        weights[skill_id] = max(weights.get(skill_id, 0.0), clause_weight)
             else:
-                line_weight = 1.0
-
-            for skill_id in self.extract_skill_ids(line):
-                existing = weights.get(skill_id, 0.0)
-                weights[skill_id] = max(existing, line_weight)
+                for skill_id in self.extract_skill_ids(line):
+                    weights[skill_id] = max(weights.get(skill_id, 0.0), 1.0)
 
         # Skills explicitly marked as not required weigh least, even if mentioned elsewhere
         # (unless the skill is in the job title itself).

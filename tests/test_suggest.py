@@ -1135,3 +1135,70 @@ async def test_suggest_redacts_legacy_stored_name_and_logs_guard_status_counts(
     counts = getattr(persisted_logs[0], "guard_status_counts", None)
     assert isinstance(counts, dict)
     assert counts.get("PASSED", 0) >= 1
+
+
+def test_m5_code_guard_allows_equivalent_values_aliases_and_verbs(
+    taxonomy: SkillTaxonomy,
+) -> None:
+    good_pairs = [
+        ("Cut response time from 800ms to 150ms.", "Reduced response time from 800 ms to 150 ms."),
+        ("Handled 15k requests daily.", "Handled 15,000 requests daily."),
+        ("Coordinated four engineers.", "Coordinated 4 engineers."),
+        ("Raised coverage by 25 percent.", "Improved coverage by 25%."),
+        (
+            "Maintained CI/CD pipelines with Docker.",
+            "Maintained continuous integration and delivery pipelines with Docker.",
+        ),
+        ("Wrote JS scripts for ETL.", "Wrote JavaScript scripts for ETL."),
+        ("Collaborated with QA on releases.", "Partnered with QA on releases."),
+        ("Participated in design reviews.", "Took part in design reviews."),
+        ("Currently learning Rust for CLI tools.", "Learning Rust for CLI tools."),
+    ]
+    for orig, sugg in good_pairs:
+        draft = RewriteDraft(
+            skill_id="python",
+            kind=SuggestionKind.REWRITE,
+            section=CvPassageType.EXPERIENCE,
+            original_text=orig,
+            suggested_text=sugg,
+            rationale="Clearer phrasing.",
+        )
+        status = check_draft_code_guard(
+            draft, allowed_skill_ids=set(taxonomy.extract_skill_ids(orig)), taxonomy=taxonomy
+        )
+        assert status is None, f"False alarm ({status}) on: {orig!r} -> {sugg!r}"
+
+
+def test_s8_code_guard_blocks_inflation_reversals_and_unverified_tech(
+    taxonomy: SkillTaxonomy,
+) -> None:
+    bad_pairs = [
+        # (a) Role elevation even when original weak verb remains
+        ("Helped build the billing service.", "Led the billing service and helped deploy it."),
+        ("Thực tập sinh kiểm thử phần mềm.", "Trưởng nhóm kiểm thử phần mềm."),
+        # (b) Scale/result in words
+        ("Built a web portal.", "Built a web portal serving thousands of users."),
+        ("Optimized queries.", "Doubled query throughput."),
+        # (c) Direction / negation / swapped numbers
+        ("Reduced memory usage by 20%.", "Increased memory usage by 20%."),
+        ("Did not work on mobile apps.", "Worked on mobile apps."),
+        ("Reduced latency from 200ms to 80ms.", "Reduced latency from 80ms to 200ms."),
+        # (d) Unverified status/qualifier claims
+        ("Learning Go for side projects.", "Experienced in Go for production systems."),
+        ("Attended a cloud workshop.", "Certified cloud expert."),
+        # (e) Unverified tech proper name outside taxonomy
+        ("Built a Python API.", "Built a Python API using MongoDB and Helm."),
+    ]
+    for orig, sugg in bad_pairs:
+        draft = RewriteDraft(
+            skill_id="python",
+            kind=SuggestionKind.REWRITE,
+            section=CvPassageType.EXPERIENCE,
+            original_text=orig,
+            suggested_text=sugg,
+            rationale="Improved bullet.",
+        )
+        status = check_draft_code_guard(
+            draft, allowed_skill_ids=set(taxonomy.extract_skill_ids(orig)), taxonomy=taxonomy
+        )
+        assert status is not None, f"Missed bad rewrite: {orig!r} -> {sugg!r}"

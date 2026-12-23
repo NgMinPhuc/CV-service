@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from dataclasses import replace
@@ -11,6 +12,7 @@ from cv_service.domain.errors import ExternalServiceError, InvalidInputError
 from cv_service.domain.models import (
     AuthContext,
     CvFileFormat,
+    CvPassage,
     CvRecord,
     CvSummary,
 )
@@ -48,32 +50,39 @@ class UploadCvUseCase:
         raw_text: str,
         label: str,
     ) -> CvRecord:
-        extracted_text = extract_cv_text(
-            file_format=file_format,
-            file_content=file_content,
-            raw_text=raw_text,
-            max_file_bytes=self._max_file_bytes,
-            max_text_chars=self._max_text_chars,
-        )
-        raw_sections = split_sections(extracted_text)
-        header_name = detect_header_name(extracted_text)
-        extra_names = [header_name] if header_name else []
-
-        # Store only redacted section text in sections_json (PII-safe).
-        redacted_sections = {
-            k: redact_pii(v, extra_names=extra_names)
-            for k, v in raw_sections.items()
-            if k != "header"
-        }
-
         cv_id = str(uuid.uuid4())
-        passages = extract_passages(
-            cv_id=cv_id,
-            user_id=auth.user_id,
-            full_text=extracted_text,
-            sections=raw_sections,
+
+        def _parse_and_redact() -> tuple[str, dict[str, str], list[CvPassage], list[str]]:
+            extracted = extract_cv_text(
+                file_format=file_format,
+                file_content=file_content,
+                raw_text=raw_text,
+                max_file_bytes=self._max_file_bytes,
+                max_text_chars=self._max_text_chars,
+            )
+            raw_sections = split_sections(extracted)
+            header_name = detect_header_name(extracted)
+            extra_names = [header_name] if header_name else []
+
+            # Store only redacted section text in sections_json (PII-safe).
+            redacted_secs = {
+                k: redact_pii(v, extra_names=extra_names)
+                for k, v in raw_sections.items()
+                if k != "header"
+            }
+
+            built_passages = extract_passages(
+                cv_id=cv_id,
+                user_id=auth.user_id,
+                full_text=extracted,
+                sections=raw_sections,
+            )
+            skills = self._taxonomy.extract_skill_ids(extracted)
+            return extracted, redacted_secs, built_passages, skills
+
+        extracted_text, redacted_sections, passages, skill_ids = await asyncio.to_thread(
+            _parse_and_redact
         )
-        skill_ids = self._taxonomy.extract_skill_ids(extracted_text)
 
         # Embed all redacted passages in a single call to AI-service.
         # If embedding fails, abort before persisting anything (no partial writes).
@@ -84,9 +93,7 @@ class UploadCvUseCase:
             )
             if len(vectors) != len(passages):
                 raise ExternalServiceError("Embedding count mismatch")
-            passages = [
-                replace(p, embedding=vec) for p, vec in zip(passages, vectors, strict=True)
-            ]
+            passages = [replace(p, embedding=vec) for p, vec in zip(passages, vectors, strict=True)]
 
         record = CvRecord(
             cv_id=cv_id,

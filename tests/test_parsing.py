@@ -433,3 +433,228 @@ def test_extract_passages_preserves_one_bullet_per_line() -> None:
         "- Reduced PostgreSQL query latency by 30%.",
         "- Managed Docker deployments.",
     ]
+
+
+def test_s1_docx_zip_bomb_rejected_quickly() -> None:
+    import io
+    import zipfile
+
+    base_docx = make_synthetic_docx(["Experience", "Built Python APIs"])
+    out = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(base_docx)) as src_zf,
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst_zf,
+    ):
+        for info in src_zf.infolist():
+            content = src_zf.read(info)
+            if info.filename == "word/document.xml":
+                content = content.replace(
+                    b"<w:body>",
+                    b"<w:body>" + b"<w:p><w:r><w:t>aaaaaaaaaa</w:t></w:r></w:p>" * 600_000,
+                )
+            dst_zf.writestr(info.filename, content)
+
+    with pytest.raises(InvalidInputError, match="uncompressed|compression"):
+        extract_cv_text(
+            file_format=CvFileFormat.DOCX,
+            file_content=out.getvalue(),
+            raw_text="",
+        )
+
+
+def test_s5_heading_normalization_icons_numbering_spaced_bilingual() -> None:
+    cv_text = "\n".join(
+        [
+            "Alex Sample",
+            "",
+            "\uf200 1. Experience (5 years)",
+            "Engineer - Acme (2022 - 2024)",
+            "- Built APIs.",
+            "",
+            "E X P E R I E N C E",
+            "Intern - Beta (2021)",
+            "- Wrote tests.",
+            "",
+            "Kinh nghiệm / Experience",
+            "Dev - Gamma (2020)",
+            "- Maintained services.",
+            "",
+            "💼 Side Projects & Open Source",
+            "CLI Tool",
+            "- Built parser.",
+            "",
+            "I. HỌC VẤN:",
+            "State University",
+        ]
+    )
+    sections = split_sections(normalize_text(cv_text))
+    assert {"experience", "projects", "education"} <= set(sections.keys())
+    assert "Built APIs." in sections["experience"]
+    assert "CLI Tool" in sections["projects"]
+
+
+def test_s6_docx_list_bullets_nested_tables_and_header() -> None:
+    import io
+
+    from docx import Document
+
+    doc = Document()
+    doc.sections[0].header.paragraphs[0].text = "Alex Sample alex@example.com"
+    doc.add_paragraph("Experience")
+    doc.add_paragraph("Built Python APIs", style="List Bullet")
+    tbl = doc.add_table(rows=1, cols=1)
+    cell = tbl.cell(0, 0)
+    cell.text = "Projects"
+    inner = cell.add_table(rows=1, cols=1)
+    inner.cell(0, 0).text = "Distributed Cache Engine"
+    buf = io.BytesIO()
+    doc.save(buf)
+
+    text = extract_cv_text(file_format=CvFileFormat.DOCX, file_content=buf.getvalue(), raw_text="")
+    assert "Alex Sample" in text
+    assert "- Built Python APIs" in text
+    assert "Distributed Cache Engine" in text
+    assert text.index("Experience") < text.index("Projects") < text.index("Distributed Cache")
+
+
+def test_m6_pua_characters_dropped_in_normalize_text() -> None:
+    assert normalize_text("Flu\ue009er developer \uf200") == "Fluer developer"
+
+
+def test_m8_text_upload_rejects_binary_and_decodes_utf16_cp1258() -> None:
+    with pytest.raises(InvalidInputError, match="PNG"):
+        extract_cv_text(
+            file_format=CvFileFormat.TEXT,
+            file_content=b"\x89PNG\r\n\x1a\n" + b"\x00" * 100,
+            raw_text="",
+        )
+    with pytest.raises(InvalidInputError, match="PDF"):
+        extract_cv_text(
+            file_format=CvFileFormat.TEXT,
+            file_content=b"%PDF-1.7\n...",
+            raw_text="",
+        )
+    with pytest.raises(InvalidInputError, match="ZIP/DOCX"):
+        extract_cv_text(
+            file_format=CvFileFormat.TEXT,
+            file_content=b"PK\x03\x04...",
+            raw_text="",
+        )
+
+    utf16_bytes = "Experience\nKỹ năng Python".encode("utf-16")
+    assert "Kỹ năng Python" in extract_cv_text(
+        file_format=CvFileFormat.TEXT, file_content=utf16_bytes, raw_text=""
+    )
+
+    cp1258_bytes = "Kinh nghiệm lập trình".encode("cp1258", errors="ignore")
+    decoded = extract_cv_text(file_format=CvFileFormat.TEXT, file_content=cp1258_bytes, raw_text="")
+    assert "Kinh" in decoded
+
+
+def test_light_encrypted_pdf_and_page_footers() -> None:
+    import io
+
+    from pypdf import PdfReader, PdfWriter
+
+    base_pdf = make_synthetic_pdf("Experience\nBuilt Python APIs.")
+    writer = PdfWriter()
+    for page in PdfReader(io.BytesIO(base_pdf)).pages:
+        writer.add_page(page)
+    writer.encrypt(user_password="secret", owner_password="owner")
+    enc_buf = io.BytesIO()
+    writer.write(enc_buf)
+
+    with pytest.raises(InvalidInputError, match="password-protected"):
+        extract_cv_text(file_format=CvFileFormat.PDF, file_content=enc_buf.getvalue(), raw_text="")
+
+    cv_with_footer = (
+        "Experience\n"
+        "Backend Engineer - Acme (2022 - 2024)\n"
+        "- Built Go APIs.\n\n"
+        "2 / 4\n\n"
+        "ALEX SAMPLE CURRICULUM VITAE 1\n"
+    )
+    passages = extract_passages(
+        cv_id="cv-f",
+        user_id="u1",
+        full_text=cv_with_footer,
+        sections=split_sections(cv_with_footer),
+    )
+    assert all("2 / 4" not in p.text and "CURRICULUM VITAE 1" not in p.text for p in passages)
+
+
+def test_docx_content_controls_ins_and_del() -> None:
+    import io
+
+    from docx import Document
+    from docx.oxml import parse_xml
+
+    doc = Document()
+    body = doc.element.body
+    # Block-level w:sdt, w:ins, and w:del (w:del must be skipped)
+    body.append(
+        parse_xml(
+            '<w:sdt xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:sdtContent><w:p><w:r><w:t>Summary</w:t></w:r></w:p></w:sdtContent></w:sdt>"
+        )
+    )
+    body.append(
+        parse_xml(
+            '<w:ins xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:p><w:r><w:t>Inserted Python line</w:t></w:r></w:p></w:ins>"
+        )
+    )
+    body.append(
+        parse_xml(
+            '<w:del xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:p><w:r><w:t>Deleted secret line</w:t></w:r></w:p></w:del>"
+        )
+    )
+    # Table with w:sdt around a row and w:sdt inside a cell
+    body.append(
+        parse_xml(
+            '<w:tbl xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:sdt><w:sdtContent><w:tr><w:tc>"
+            "<w:sdt><w:sdtContent><w:p><w:r><w:t>Wrapped Cell Role</w:t></w:r></w:p>"
+            "</w:sdtContent></w:sdt></w:tc></w:tr></w:sdtContent></w:sdt></w:tbl>"
+        )
+    )
+    buf = io.BytesIO()
+    doc.save(buf)
+
+    text = extract_cv_text(file_format=CvFileFormat.DOCX, file_content=buf.getvalue(), raw_text="")
+    assert "Summary" in text
+    assert "Inserted Python line" in text
+    assert "Wrapped Cell Role" in text
+    assert "Deleted secret line" not in text
+
+
+def test_docx_alternate_content_textbox_read_once_on_own_lines() -> None:
+    import io
+
+    from docx import Document
+    from docx.oxml import parse_xml
+
+    doc = Document()
+    p = doc.add_paragraph("Host paragraph")
+    p._element.append(
+        parse_xml(
+            '<w:r xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+            ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+            "<mc:AlternateContent>"
+            "<mc:Choice><w:drawing><w:txbxContent>"
+            "<w:p><w:r><w:t>Textbox line one</w:t></w:r></w:p>"
+            "<w:p><w:r><w:t>Textbox line two</w:t></w:r></w:p>"
+            "</w:txbxContent></w:drawing></mc:Choice>"
+            "<mc:Fallback><w:pict><w:txbxContent>"
+            "<w:p><w:r><w:t>Textbox line one</w:t></w:r></w:p>"
+            "<w:p><w:r><w:t>Textbox line two</w:t></w:r></w:p>"
+            "</w:txbxContent></w:pict></mc:Fallback>"
+            "</mc:AlternateContent></w:r>"
+        )
+    )
+    buf = io.BytesIO()
+    doc.save(buf)
+
+    text = extract_cv_text(file_format=CvFileFormat.DOCX, file_content=buf.getvalue(), raw_text="")
+    assert text.splitlines() == ["Host paragraph", "Textbox line one", "Textbox line two"]
