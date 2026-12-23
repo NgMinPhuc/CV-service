@@ -153,6 +153,29 @@ def _hard_cut(text: str, max_chars: int) -> list[str]:
     return parts
 
 
+def _is_contact_line(line: str) -> bool:
+    """Return True for a line that is mostly contact data, not prose naming the candidate."""
+    if "[REDACTED_" not in line:
+        return False
+    rest = re.sub(r"\[REDACTED_[A-Z_]+\]", "", line)
+    return sum(1 for c in rest if c.isalpha()) < 40
+
+
+def _strip_contact_placeholder_lines(text: str) -> str:
+    """Drop contact lines so summary/header text stays clean (C9)."""
+    kept: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            if kept and kept[-1] != "":
+                kept.append("")
+            continue
+        if _is_contact_line(stripped):
+            continue
+        kept.append(stripped)
+    return "\n".join(kept).strip()
+
+
 def _extract_header_body(header_text: str, *, extra_names: list[str]) -> str:
     """Keep substantial non-contact content from header; drop name/contact lines."""
     redacted = redact_pii(header_text, extra_names=extra_names)
@@ -163,9 +186,10 @@ def _extract_header_body(header_text: str, *, extra_names: list[str]) -> str:
             if kept and kept[-1] != "":
                 kept.append("")
             continue
-        without_placeholders = re.sub(r"\[REDACTED_[A-Z_]+\]", "", stripped)
-        alpha_chars = sum(1 for c in without_placeholders if c.isalpha())
-        if alpha_chars < 20 and ("[REDACTED_" in stripped or "|" in stripped or len(stripped) < 40):
+        if _is_contact_line(stripped):
+            continue
+        alpha_chars = sum(1 for c in stripped if c.isalpha())
+        if alpha_chars < 20 and ("|" in stripped or len(stripped) < 40):
             continue
         kept.append(stripped)
     body = "\n".join(kept).strip()
@@ -214,16 +238,22 @@ def _segment_entries(section_body: str) -> list[str]:
             seen_bullet = False
             continue
 
-        # A second header-like line right after a single-line entry can also split entries
-        if (
-            not is_bullet
-            and not seen_bullet
-            and len(current) >= 2
-            and _DATE_OR_ROLE_HEADER_RE.search(line)
-        ):
-            entries.append((current, seen_bullet))
-            current = [line]
-            continue
+        # A second header-like line or new project title right after an unbulleted entry splits it
+        if not is_bullet and not seen_bullet and len(current) >= 2:
+            is_new_unbulleted_entry = (
+                bool(_DATE_OR_ROLE_HEADER_RE.search(line))
+                or bool(re.match(r"(?i)^(?:project|dự\s+án|role|company|organization)\s*:", line))
+                or (
+                    bool(_SENTENCE_END_RE.search(current[-1]))
+                    and len(line) <= 80
+                    and not _SENTENCE_END_RE.search(line)
+                    and not line[0].islower()
+                )
+            )
+            if is_new_unbulleted_entry:
+                entries.append((current, seen_bullet))
+                current = [line]
+                continue
 
         if is_bullet:
             seen_bullet = True
@@ -327,6 +357,8 @@ def extract_passages(
 
         for chunk in chunks:
             redacted = _strip_page_footers(redact_pii(chunk, extra_names=extra_names))
+            if passage_type == CvPassageType.SUMMARY:
+                redacted = _strip_contact_placeholder_lines(redacted)
             for part in _split_long_text(redacted):
                 if not part or len(part) < 10:
                     continue

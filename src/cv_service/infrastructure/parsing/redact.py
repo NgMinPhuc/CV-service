@@ -22,7 +22,9 @@ _OBFUSCATED_EMAIL_RE = re.compile(
 _URL_RE = re.compile(
     r"(?:https?://|www\.)[^\s,;)\]>]{1,200}|"
     r"\b[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,3}\."
-    r"(?:github\.io|gitlab\.io|vercel\.app|netlify\.app|pages\.dev|herokuapp\.com)"
+    r"(?:github\.io|gitlab\.io|bitbucket\.io|vercel\.app|netlify\.app|pages\.dev|"
+    r"herokuapp\.com|web\.app|firebaseapp\.com|onrender\.com|railway\.app|surge\.sh|"
+    r"fly\.dev|notion\.site|carrd\.co)"
     r"(?:/[^\s,;)\]>]{0,120})?|"
     r"\b(?:[A-Za-z0-9-]{1,63}\.){0,2}(?:linkedin\.com|github\.com|gitlab\.com|bitbucket\.org|"
     r"twitter\.com|x\.com|medium\.com|dev\.to|behance\.net|dribbble\.com|"
@@ -37,10 +39,12 @@ _URL_RE = re.compile(
 
 # Bare personal domains (no scheme, no path) redacted only in contact-like lines/areas.
 _BARE_PERSONAL_DOMAIN_RE = re.compile(
-    r"\b([A-Za-z0-9-]{2,40})\.(dev|io|me|id\.vn|net\.tr)\b(?!/[A-Za-z])",
+    r"\b([A-Za-z0-9-]{2,40})\.(?:dev|io|me|(?:co|com|org|net|me|id)\.[a-z]{2})\b(?!/[A-Za-z])",
     re.IGNORECASE,
 )
-_TECH_BARE_DOMAINS = frozenset({"socket.io", "draw.io", "fly.io", "deno.dev", "web.dev"})
+_TECH_BARE_DOMAINS = frozenset(
+    {"socket.io", "draw.io", "fly.io", "deno.dev", "web.dev", "next.js", "asp.net"}
+)
 
 # Candidate phone patterns (validated by _is_valid_phone to avoid false positives like years/ports).
 _PHONE_LABEL_PREFIX = (
@@ -58,6 +62,7 @@ _PHONE_CANDIDATE_RE = re.compile(
     r"0\d{1,3}[\s.\-]?\d{2,4}[\s.\-]?\d{2,4}(?:[\s.\-]?\d{2,4})?|"
     r"84[\s.\-]\d{2,3}[\s.\-]\d{3}[\s.\-]\d{3,4}|"
     r"\d{3}[.\-]\d{3}[.\-]\d{4}|"
+    r"1[3-9]\d[\s\-]\d{4}[\s\-]\d{4}|"
     r"[2-9]\d{9}"
     r")(?!\w)"
 )
@@ -66,23 +71,32 @@ _NON_PHONE_BEFORE_RE = re.compile(
     r"(?i)(?:iso|rfc|ports?|order\s+id|budget|commit|sla|cuda|v|version|id|#)\s*[:.\-]?\s*$"
 )
 _NON_PHONE_AFTER_RE = re.compile(
-    r"(?i)^\s*(?:vnd|usd|eur|gbp|jpy|%|users|requests|records|ms|px|mb|gb|kb)\b"
+    r"(?i)^\s*(?:vnd|usd|eur|gbp|jpy|%|users|requests|records|rows|ms|px|mb|gb|kb)\b"
 )
 _YEAR_SEQ_RE = re.compile(r"^(?:19|20)\d{2}[\s.\-–—]+(?:19|20)\d{2}")
 
-_LABELED_PII_LINE_RE = re.compile(
-    r"(?im)^\s*(?:full\s+name|name|candidate\s+name|address|home\s+address|location|"
+_LABELED_LINE_RE = re.compile(
+    r"^\s*(?P<label>"
+    r"full\s+name|name|candidate\s+name|address|home\s+address|location|"
     r"date\s+of\s+birth|d\.o\.b\.?|dob|birth\s*date|born(?:\s+on)?|age|gender|sex|"
     r"nationality|marital\s+status|phone|mobile|tel|telephone|email|e-mail|"
     r"portfolio|website|linkedin|github|facebook|telegram|skype|zalo|"
     r"passport(?:\s+no\.?)?|cccd|cmnd|"
     r"họ\s*(?:và\s*)?tên|ngày\s+(?:tháng\s+năm\s+)?sinh|năm\s+sinh|sinh\s+ngày|"
     r"quê\s+quán|nơi\s+sinh|địa\s+chỉ(?:\s+liên\s+hệ)?|chỗ\s+ở(?:\s+hiện\s+tại)?|"
-    r"giới\s+tính|số\s+điện\s+thoại|điện\s+thoại|sđt|quốc\s+tịch|tình\s+trạng\s+hôn\s+nhân)"
-    r"\s*[:\-–—]\s*[^\n]{0,200}$"
+    r"giới\s+tính|số\s+điện\s+thoại|điện\s+thoại|sđt|quốc\s+tịch|tình\s+trạng\s+hôn\s+nhân|"
+    r"tuổi|氏名|名前|姓名|фио|ф\.и\.о\.?|имя|이름|성명"
+    r")(?:\s*[:：]\s*|\s+[-–—]\s+)(?P<val>[^\n]{1,200})$",
+    re.IGNORECASE,
 )
 _LABELED_NAME_EXTRACT_RE = re.compile(
-    r"(?im)^\s*(?:full\s+name|name|candidate\s+name|họ\s*(?:và\s*)?tên)\s*[:\-]\s*(.{1,100}?)\s*$"
+    r"(?im)^\s*(?:full\s+name|name|candidate\s+name|họ\s*(?:và\s*)?tên|"
+    r"氏名|名前|姓名|фио|ф\.и\.о\.?|имя|이름|성명)"
+    r"(?:\s*[:：]\s*|\s+[-–—]\s+)(.{1,100}?)\s*$"
+)
+_ADDRESS_VALUE_THEN_LABEL_RE = re.compile(
+    r"(?i)^(?P<val>[^\n]{4,100}?)\s*(?:[-–—:,|(]\s*|\s+)"
+    r"(?:home\s+address|address|địa\s+chỉ(?:\s+liên\s+hệ)?|chỗ\s+ở(?:\s+hiện\s+tại)?)\)?\s*$"
 )
 
 _DOB_LABEL = (
@@ -103,7 +117,17 @@ _DOB_VALUE_THEN_LABEL_RE = re.compile(
 _DOB_LABEL_THEN_NEXT_LINE_RE = re.compile(
     rf"(?im)^\s*{_DOB_LABEL}\s*[:\-–—]?\s*\n\s*{_DOB_DATE}\s*$"
 )
-_INLINE_AGE_RE = re.compile(r"(?i)\b(?:age\s*[:\-]?\s*\d{1,2}|\d{1,2}\s*(?:years?\s+old|y/?o))\b")
+_DOB_DATE_RE = re.compile(rf"(?i)(?:{_DOB_DATE}|^(?:19|20)\d{{2}}$)")
+_INLINE_AGE_RE = re.compile(
+    r"(?i)(?:(?<![A-Za-z0-9\-])\b(?:age|tuổi)\s*[:：]\s*\d{1,2}(?:\s*(?:years?\s+old|y/?o|tuổi))?\b|"
+    r"(?<![A-Za-z0-9\-])\bage\s+\d{1,2}\b|"
+    r"\b(?:i\s+am|i['’]m)\s+\d{1,2}\s*(?:years?\s+old|y/?o)\b|"
+    r"\btôi\s+(?:năm\s+nay\s+)?\d{1,2}\s+tuổi\b)"
+)
+_STANDALONE_AGE_LINE_RE = re.compile(r"(?i)^\s*\d{1,2}\s*(?:years?\s+old|y/?o|tuổi)\s*$")
+_CONTACT_AGE_SEGMENT_RE = re.compile(
+    r"(?i)(?:(?<=^)|(?<=[|,•·]\s))\d{1,2}\s*(?:years?\s+old|y/?o|tuổi)(?=\s*(?:$|[|,•·]))"
+)
 _INLINE_GENDER_RE = re.compile(
     r"(?i)\b(?:gender|sex|giới\s+tính)\s*[:\-]?\s*(?:male|female|man|woman|non-?binary|other|nam|nữ)\b|"
     r"\b(?:male|female)\s*,\s*\d{2}\b"
@@ -113,8 +137,10 @@ _INLINE_ID_RE = re.compile(
     r"\bpassport(?:\s+no\.?)?\s*[:\-]?\s*[A-Za-z0-9]{6,12}\b"
 )
 _INLINE_IM_RE = re.compile(
-    r"(?i)\b(?:telegram|skype|zalo|linkedin|github|facebook)\s*[:\-]\s*@?[A-Za-z0-9._:/-]{2,80}"
+    r"(?i)\b(?:telegram|tg|twitter|skype|zalo|linkedin|github|facebook|instagram|ig|discord)"
+    r"(?:\s*[:：\-]\s*|\s+)@?[A-Za-z0-9._:/-]{2,80}"
 )
+_CONTACT_HANDLE_RE = re.compile(r"(?<![\w.])@[A-Za-z][A-Za-z0-9_]{2,31}\b(?!/|\(|\.)")
 
 # Strict street address: house number + 1-3 capitalized name-like words + street suffix (M3).
 # Avoids matching prose like "Built 3 services the team drive to adoption".
@@ -258,7 +284,60 @@ _NAME_PARTICLES = frozenset(
 )
 
 _NAME_WORD_RE = re.compile(
-    r"^[A-Za-z\u00C0-\u024F\u1E00-\u1EFF][A-Za-z\u00C0-\u024F\u1E00-\u1EFF'\-\.]{0,30}$"
+    r"^[A-Za-z\u00C0-\u024F\u1E00-\u1EFF\u0400-\u04FF]"
+    r"[A-Za-z\u00C0-\u024F\u1E00-\u1EFF\u0400-\u04FF'\-\.]{0,30}$"
+)
+_CJK_CHAR_RE = re.compile(r"[\u4E00-\u9FFF\u3040-\u309F\u30A0-\u30FF]")
+_HANGUL_CHAR_RE = re.compile(r"[\uAC00-\uD7AF]")
+_CJK_NAME_RE = re.compile(
+    r"^[\u4E00-\u9FFF\u3040-\u309F\u30A0-\u30FF]{1,4}"
+    r"(?:\s+[\u4E00-\u9FFF\u3040-\u309F\u30A0-\u30FF]{1,4})?$"
+)
+_HANGUL_NAME_RE = re.compile(r"^[\uAC00-\uD7AF]{1,3}(?:\s+[\uAC00-\uD7AF]{1,3})?$")
+_NON_LATIN_HEADINGS = frozenset(
+    {
+        "履歴書",
+        "職務経歴書",
+        "職歴",
+        "学歴",
+        "スキル",
+        "概要",
+        "連絡先",
+        "自己紹介",
+        "个人简历",
+        "简历",
+        "工作经历",
+        "教育背景",
+        "项目经验",
+        "专业技能",
+        "联系方式",
+        "이력서",
+        "경력",
+        "학력",
+        "기술",
+        "소개",
+        "프로젝트",
+        "연락처",
+        "резюме",
+        "опыт",
+        "образование",
+        "навыки",
+        "контакты",
+        "проекты",
+    }
+)
+# Words that mark a CJK / Hangul / Cyrillic line as a heading, job title, school or place.
+_CJK_NOT_NAME_RE = re.compile(
+    r"经验|經驗|经历|經歷|技能|教育|项目|項目|專案|工程|开发|開發|開発|简历|簡歷|履歴|履历|"
+    r"联系|聯絡|大学|大學|公司|电话|電話|邮箱|技术|技術|语言|語言|证书|證書|资格|資格|自我|"
+    r"评价|求职|目标|经理|設計|设计|エンジニア|プロジェクト|スキル|東京|东京|北京|上海|深圳|"
+    r"개발|경험|대학|학교|기술|교육|자격|엔지니어|서울"
+)
+_CYRILLIC_CHAR_RE = re.compile(r"[\u0400-\u04FF]")
+_CYRILLIC_NOT_NAME_RE = re.compile(
+    r"(?i)\b(?:разработчик|инженер|программист|менеджер|аналитик|архитектор|дизайнер|"
+    r"тестировщик|руководитель|специалист|старший|младший|ведущий|работы|университет|"
+    r"институт|языки|сертификаты|о\s+себе|москва|санкт-петербург|киев)\b"
 )
 _SPACED_NAME_RE = re.compile(
     r"^(?:[A-Za-z\u00C0-\u024F\u1E00-\u1EFF]\s+){3,}[A-Za-z\u00C0-\u024F\u1E00-\u1EFF]$"
@@ -329,10 +408,14 @@ _VN_SURNAMES = frozenset(
         "trieu",
     }
 )
-_VN_PLACE_RE = re.compile(r"^(?:tp\.?\s*)?(?:ho chi minh|ha noi|ha nam|ha tinh|ha giang|thai )")
+_VN_PLACE_RE = re.compile(
+    r"^(?:tp\.?\s*|thanh pho\s+)?(?:ho chi minh|ha noi|hanoi|da nang|can tho|hai phong|hue|"
+    r"ha nam|ha tinh|ha giang|thai nguyen|thai binh|binh duong|dong nai|viet nam|vietnam)"
+    r"(?:\s+(?:city|viet nam|vietnam))*$"
+)
 _CONTACT_CUT_RE = re.compile(
-    r"(?i)\s*(?:[|,•·]|\s[-–—]\s|\b(?:e-?mail|mobile|phone|tel|linkedin|github|curriculum|resume|"
-    r"cv)\b|\S{1,64}@\S{1,64}|\+?\d).*$"
+    r"(?i)(?:\s*[|,•·/]\s*|\s+[-–—:]\s+|\s+\b(?:e-?mail|mobile|phone|tel|linkedin|github|"
+    r"curriculum|resume|cv)\b|\s+\S{1,64}@\S{1,64}|\s+\+?\d).*$"
 )
 _MAX_HEADER_LINES = 15
 
@@ -357,10 +440,28 @@ def _name_candidate(line: str) -> str | None:
     cleaned = _CREDENTIAL_SUFFIX_RE.sub("", cleaned)
     # Strip parenthetical nicknames/pronouns like "JOHN (JOSH) DOE" or "Jane Doe (she/her)"
     cleaned = _NICKNAME_PARENS_RE.sub(" ", cleaned)
-    cleaned = _CONTACT_CUT_RE.sub("", cleaned).strip(" *_:")
+    cleaned = _CONTACT_CUT_RE.sub("", cleaned).strip(" *_:：")
     cleaned = _collapse_spaced_letters(cleaned)
+    if not cleaned:
+        return None
+
+    # Non-Latin CJK / Korean names (2-6 chars for CJK, 2-4 chars for Hangul)
+    compact_non_latin = re.sub(r"\s+", "", cleaned)
+    if compact_non_latin.lower() in _NON_LATIN_HEADINGS:
+        return None
+    if _CJK_NOT_NAME_RE.search(compact_non_latin) or _CYRILLIC_NOT_NAME_RE.search(cleaned):
+        return None
+    if _CYRILLIC_CHAR_RE.search(cleaned) and re.search(r"[A-Za-z]", cleaned):
+        return None
+    if _CJK_NAME_RE.fullmatch(cleaned) and 2 <= len(compact_non_latin) <= 6:
+        return cleaned
+    if _HANGUL_NAME_RE.fullmatch(cleaned) and 2 <= len(compact_non_latin) <= 4:
+        return cleaned
+
     words = cleaned.split()
     if not words:
+        return None
+    if any(w.lower() in _NON_LATIN_HEADINGS for w in words):
         return None
     # Trim trailing job title words on the same line (e.g. "Nguyễn Văn An Backend Developer")
     trimmed: list[str] = []
@@ -441,7 +542,12 @@ def detect_header_name(text: str) -> str | None:
             return candidate
     for i, candidate in candidates:
         below_body_heading = i >= 1 and _is_body_section_heading(lines[0])
-        if i < 3 and not below_body_heading and not _has_heading_word(candidate):
+        if (
+            i < 3
+            and not below_body_heading
+            and not _has_heading_word(candidate)
+            and not _VN_PLACE_RE.match(_strip_diacritics(candidate).lower())
+        ):
             return candidate
     return None
 
@@ -472,6 +578,9 @@ def _is_valid_phone(raw: str, before: str, after: str) -> bool:
         return 9 <= len(digits) <= 11
     if raw.startswith("84"):
         return len(digits) in (10, 11)
+    # Chinese mobile written in groups (138 0013 8000)
+    if re.fullmatch(r"1[3-9]\d[\s\-]\d{4}[\s\-]\d{4}", raw):
+        return True
     # US 10-digit (e.g. 415.555.0132, (555) 010-2296) or standalone 10-digit subscriber number
     return len(digits) == 10
 
@@ -546,17 +655,181 @@ def _redact_bare_personal_domains(text: str) -> str:
     return "\n".join(out_lines)
 
 
+_EXPLICIT_NAME_LABELS = frozenset(
+    {
+        "full name",
+        "candidate name",
+        "ho ten",
+        "ho va ten",
+        "氏名",
+        "名前",
+        "姓名",
+        "фио",
+        "ф.и.о",
+        "ф.и.о.",
+        "имя",
+        "이름",
+        "성명",
+    }
+)
+_EXPLICIT_ADDRESS_LABELS = frozenset(
+    {
+        "home address",
+        "que quan",
+        "noi sinh",
+        "dia chi",
+        "dia chi lien he",
+        "cho o",
+        "cho o hien tai",
+    }
+)
+_URL_OR_HANDLE_VALUE_RE = re.compile(
+    r"(?i)^(?:https?://|www\.|@|[A-Za-z0-9._-]+\.(?:[a-z]{2,10})(?:/\S*)?|[A-Za-z0-9._/@+-]{2,60})$"
+)
+
+
+def _should_strip_labeled_pii(label_key: str, val: str, *, in_header: bool) -> bool:
+    """Return True only when the value after a PII label actually looks like that PII."""
+    v = val.strip()
+    if not v:
+        return False
+    if label_key in {"email", "e-mail"}:
+        return bool(_EMAIL_RE.search(v) or _OBFUSCATED_EMAIL_RE.search(v))
+    if label_key in {"phone", "mobile", "tel", "telephone", "so dien thoai", "dien thoai", "sdt"}:
+        digits = re.sub(r"\D", "", v)
+        return 8 <= len(digits) <= 15 and len(v.split()) <= 6
+    if label_key in {
+        "website",
+        "portfolio",
+        "linkedin",
+        "github",
+        "facebook",
+        "telegram",
+        "skype",
+        "zalo",
+    }:
+        if _URL_RE.search(v) or _BARE_PERSONAL_DOMAIN_RE.search(v):
+            return True
+        tokens = v.split()
+        return len(tokens) == 1 and bool(_URL_OR_HANDLE_VALUE_RE.fullmatch(tokens[0]))
+    if label_key in {
+        "date of birth",
+        "d.o.b",
+        "d.o.b.",
+        "dob",
+        "birth date",
+        "birthdate",
+        "born",
+        "born on",
+        "ngay sinh",
+        "ngay thang nam sinh",
+        "nam sinh",
+        "sinh ngay",
+    }:
+        return bool(_DOB_DATE_RE.search(v))
+    if label_key in {"age", "tuoi"}:
+        return bool(re.fullmatch(r"\d{1,2}(?:\s*(?:years?\s+old|y/?o|tuổi))?", v, re.IGNORECASE))
+    if label_key in {"gender", "sex", "gioi tinh"}:
+        return bool(
+            re.fullmatch(r"(?:male|female|man|woman|non-?binary|other|nam|nữ)", v, re.IGNORECASE)
+        )
+    if label_key in {"nationality", "quoc tich", "marital status", "tinh trang hon nhan"}:
+        return len(v.split()) <= 4
+    if label_key in {"passport", "passport no", "passport no.", "cccd", "cmnd"}:
+        digit_count = sum(1 for c in v if c.isdigit())
+        return digit_count >= 5 and bool(re.fullmatch(r"[A-Za-z0-9\- ]{6,18}", v))
+    if label_key in _EXPLICIT_NAME_LABELS:
+        return _name_candidate(v) is not None
+    if label_key == "name":
+        return in_header and _name_candidate(v) is not None
+    if label_key in _EXPLICIT_ADDRESS_LABELS or label_key in {"address", "location"}:
+        if _STREET_ADDRESS_RE.search(v) or _VN_ADDRESS_RE.search(v):
+            return True
+        if (in_header or label_key in _EXPLICIT_ADDRESS_LABELS) and len(v.split()) <= 12:
+            # Avoid deleting prose sentences like "Location: built a geo-search engine"
+            return not v[0].islower()
+        return False
+    return False
+
+
+def _redact_labeled_pii_lines(text: str) -> str:
+    """Strip labeled PII lines only when the value matches that PII category (C2, C3)."""
+    out_lines: list[str] = []
+    in_header = True
+    non_empty_count = 0
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped:
+            if _is_body_section_heading(stripped) or non_empty_count >= _MAX_HEADER_LINES:
+                in_header = False
+            non_empty_count += 1
+
+        m = _LABELED_LINE_RE.match(line)
+        if m:
+            label_key = re.sub(r"\s+", " ", _strip_diacritics(m.group("label")).lower().strip())
+            if _should_strip_labeled_pii(label_key, m.group("val"), in_header=in_header):
+                out_lines.append("")
+                continue
+
+        # Address value before its label (e.g. "45 Le Loi, Da Nang - Address")
+        addr_m = _ADDRESS_VALUE_THEN_LABEL_RE.match(stripped)
+        if addr_m and len(addr_m.group("val").split()) <= 12:
+            out_lines.append("[REDACTED_ADDRESS]")
+            continue
+
+        out_lines.append(line)
+    return "\n".join(out_lines)
+
+
+def _redact_contact_handles_and_ages(text: str) -> str:
+    """Redact @handles and standalone/contact-line ages only in contact/personal context."""
+    out_lines: list[str] = []
+    in_header = True
+    non_empty_count = 0
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped:
+            if _is_body_section_heading(stripped) or non_empty_count >= _MAX_HEADER_LINES:
+                in_header = False
+            non_empty_count += 1
+
+        if _STANDALONE_AGE_LINE_RE.match(stripped):
+            out_lines.append("[REDACTED_AGE]")
+            continue
+
+        is_contact_line = (
+            in_header
+            or bool(
+                re.search(
+                    r"(?i)\[REDACTED_(?:EMAIL|URL|ADDRESS|PHONE)\]|"
+                    r"\b(?:email|e-mail|linkedin|github|contact|portfolio|website|"
+                    r"phone|mobile|tel|telegram|twitter|social|handle)\b",
+                    line,
+                )
+            )
+            or ("|" in line and len(stripped.split()) <= 12)
+        )
+        if is_contact_line:
+            line = _CONTACT_AGE_SEGMENT_RE.sub("[REDACTED_AGE]", line)
+            # Redact @handles in contact lines (never emails, @angular/core, or @Decorator())
+            if "@" in line:
+                line = _CONTACT_HANDLE_RE.sub("[REDACTED_URL]", line)
+        out_lines.append(line)
+    return "\n".join(out_lines)
+
+
 def _build_name_variants(name: str) -> list[str]:
     """Return full-name variants (diacritics + ASCII) and initial forms like 'D. Surname'."""
     cleaned = unicodedata.normalize("NFC", name.strip())
-    if len(cleaned) < 3:
+    min_len = 2 if (_CJK_CHAR_RE.search(cleaned) or _HANGUL_CHAR_RE.search(cleaned)) else 3
+    if len(cleaned) < min_len:
         return []
     variants: list[str] = []
     seen: set[str] = set()
 
     def _add(v: str) -> None:
         key = v.lower()
-        if len(v) >= 3 and key not in seen:
+        if len(v) >= min_len and key not in seen:
             seen.add(key)
             variants.append(v)
 
@@ -580,8 +853,8 @@ def redact_pii(text: str, *, extra_names: list[str] | None = None) -> str:
 
     result = unicodedata.normalize("NFC", text)
 
-    # Strip explicit labeled PII lines (e.g. "Address: ...", "DOB: ...", "Ngày sinh: ...")
-    result = _LABELED_PII_LINE_RE.sub("", result)
+    # Strip explicit labeled PII lines only when the value looks like that PII (C2, C3)
+    result = _redact_labeled_pii_lines(result)
     # Strip birth dates (inline, value-then-label, or adjacent line)
     result = _DOB_LABEL_THEN_NEXT_LINE_RE.sub("", result)
     result = _DOB_VALUE_THEN_LABEL_RE.sub("", result)
@@ -600,15 +873,19 @@ def redact_pii(text: str, *, extra_names: list[str] | None = None) -> str:
     result = _INLINE_IM_RE.sub("[REDACTED_URL]", result)
     result = _INLINE_AGE_RE.sub("[REDACTED_AGE]", result)
     result = _INLINE_GENDER_RE.sub("[REDACTED_GENDER]", result)
+    result = _redact_contact_handles_and_ages(result)
 
     # Strip known candidate names (case-insensitive, diacritic-stripped, and initial forms).
     for name in extra_names or []:
         for variant in _build_name_variants(name):
-            result = re.sub(
-                rf"(?i)(?<![\w\u0300-\u036f]){re.escape(variant)}(?![\w\u0300-\u036f])",
-                "[REDACTED_NAME]",
-                result,
-            )
+            if _CJK_CHAR_RE.search(variant):
+                result = re.sub(re.escape(variant), "[REDACTED_NAME]", result)
+            else:
+                result = re.sub(
+                    rf"(?i)(?<![\w\u0300-\u036f]){re.escape(variant)}(?![\w\u0300-\u036f])",
+                    "[REDACTED_NAME]",
+                    result,
+                )
 
     # Collapse excessive blank lines and spaces
     lines = [re.sub(r"[ \t]{2,}", " ", line).strip() for line in result.splitlines()]
