@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import replace
@@ -43,7 +44,7 @@ from cv_service.domain.ports import (
     SuggestionRepository,
     UsageRepository,
 )
-from cv_service.infrastructure.parsing.redact import redact_pii
+from cv_service.infrastructure.parsing.redact import detect_header_name, redact_pii
 from cv_service.infrastructure.taxonomy.skills import SkillTaxonomy
 
 logger = logging.getLogger(__name__)
@@ -105,6 +106,9 @@ class SuggestImprovementsUseCase:
             raise PermissionDeniedError("Caller does not own the requested CV or JD")
 
         # ── Stage 1: Gap Analysis (pure code) ─────────────────────────────────
+        header_name = detect_header_name(cv.extracted_text) if cv.extracted_text else None
+        extra_names = [header_name] if header_name else None
+
         evidences = await self._evidence_repo.list_evidence(
             cv_id=cv.cv_id,
             jd_id=jd.jd_id,
@@ -113,7 +117,7 @@ class SuggestImprovementsUseCase:
         covered_quotes_by_skill: dict[str, list[str]] = {}
         for ev in evidences:
             if ev.label == NuggetLabel.COVERED:
-                quote = redact_pii(ev.quote) if ev.quote else ""
+                quote = redact_pii(ev.quote, extra_names=extra_names) if ev.quote else ""
                 covered_quotes_by_skill.setdefault(ev.skill_id, [])
                 if quote:
                     covered_quotes_by_skill[ev.skill_id].append(quote)
@@ -130,7 +134,7 @@ class SuggestImprovementsUseCase:
             sid = jd_skill.skill_id
             if sid in cv_skill_set:
                 passage = _select_best_passage(cv.passages, sid, self._taxonomy)
-                original_text = redact_pii(passage.text) if passage else ""
+                original_text = redact_pii(passage.text, extra_names=extra_names) if passage else ""
                 section = passage.passage_type if passage else CvPassageType.EXPERIENCE
                 passage_id = passage.passage_id if passage else ""
                 if original_text and passage_id in rewrite_index_by_passage:
@@ -209,6 +213,10 @@ class SuggestImprovementsUseCase:
                     )
                     continue
                 seen_keys.add(key)
+                if trusted.kind == SuggestionKind.REWRITE and _is_identical_rewrite(
+                    trusted.original_text, raw_draft.suggested_text
+                ):
+                    continue
                 drafts.append(
                     RewriteDraft(
                         skill_id=trusted.skill_id,
@@ -241,9 +249,11 @@ class SuggestImprovementsUseCase:
             guard_items = [
                 RoleGuardItem(
                     item_id=f"item-{idx}",
-                    original_text=redact_pii(draft.original_text),
-                    suggested_text=redact_pii(draft.suggested_text),
-                    evidence_quotes=[redact_pii(q) for q in draft.evidence_quotes],
+                    original_text=redact_pii(draft.original_text, extra_names=extra_names),
+                    suggested_text=redact_pii(draft.suggested_text, extra_names=extra_names),
+                    evidence_quotes=[
+                        redact_pii(q, extra_names=extra_names) for q in draft.evidence_quotes
+                    ],
                 )
                 for idx, draft in survivors
             ]
@@ -343,6 +353,11 @@ class SuggestImprovementsUseCase:
             suggestions=final_suggestions,
         )
 
+        guard_status_counts: dict[str, int] = {}
+        for s in final_suggestions:
+            status_key = s.guard_status.value
+            guard_status_counts[status_key] = guard_status_counts.get(status_key, 0) + 1
+
         logger.info(
             "suggest_improvements_persisted",
             extra={
@@ -356,10 +371,9 @@ class SuggestImprovementsUseCase:
                     and s.kind != SuggestionKind.STUDY_RECOMMENDATION
                 ),
                 "downgraded_count": sum(
-                    1
-                    for s in final_suggestions
-                    if s.guard_status != SuggestionGuardStatus.PASSED
+                    1 for s in final_suggestions if s.guard_status != SuggestionGuardStatus.PASSED
                 ),
+                "guard_status_counts": guard_status_counts,
             },
         )
 
@@ -458,14 +472,51 @@ def _downgraded_rationale(status: SuggestionGuardStatus, skill_id: str) -> str:
     )
 
 
+_LEADING_BULLET_RE = re.compile(r"^\s*[-•*▪◦–—]\s+", re.MULTILINE)
+_DASH_VARIANTS_RE = re.compile(r"[–—−]")
+_PUBLICATION_RE = re.compile(
+    r"(?i)(?:^\s*(?:selected\s+)?publications\b|\bdoi\s*:|\bisbn\b|\bissn\b|\bet\s+al\.|"
+    r"\bproceedings\s+of\b|\bjournal\s+of\b|\bieee\b|\bacm\b|\barxiv\b|\bvol\.\s*\d|"
+    r"\bpp\.\s*\d|\bissue\s+year\b)"
+)
+
+
+def _normalize_for_identity(text: str) -> str:
+    """Normalize whitespace, bullet marks, and dash styles to detect no-op rewrites."""
+    cleaned = _LEADING_BULLET_RE.sub("", text)
+    cleaned = _DASH_VARIANTS_RE.sub("-", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _is_identical_rewrite(original: str, suggested: str) -> bool:
+    """Return True if suggested_text is identical to original_text after normalizing formatting."""
+    return _normalize_for_identity(original) == _normalize_for_identity(suggested)
+
+
+def _is_rewritable_passage(text: str) -> bool:
+    """Filter out heading-only passages, contact blocks, and publication lists."""
+    stripped = text.strip()
+    if len(stripped) < 40 or len(stripped.split()) < 7:
+        return False
+    redacted_count = stripped.count("[REDACTED_")
+    without_placeholders = re.sub(r"\[REDACTED_[A-Z_]+\]", "", stripped)
+    alpha_chars = sum(1 for c in without_placeholders if c.isalpha())
+    if alpha_chars < 25 or (redacted_count >= 2 and alpha_chars < 60):
+        return False
+    return not _PUBLICATION_RE.search(stripped)
+
+
 def _select_best_passage(
     passages: list[CvPassage],
     skill_id: str,
     taxonomy: SkillTaxonomy,
 ) -> CvPassage | None:
-    """Pick the first EXPERIENCE/PROJECT passage mentioning skill_id, or fallback to any passage."""
+    """Pick the first rewritable EXPERIENCE/PROJECT passage mentioning skill_id, or fallback."""
+    rewritable = [p for p in passages if _is_rewritable_passage(p.text)]
+    if not rewritable:
+        return None
     matching: list[CvPassage] = []
-    for passage in passages:
+    for passage in rewritable:
         if skill_id in taxonomy.extract_skill_ids(passage.text):
             matching.append(passage)
     for preferred_type in (CvPassageType.EXPERIENCE, CvPassageType.PROJECT):
@@ -475,7 +526,7 @@ def _select_best_passage(
     if matching:
         return matching[0]
     for preferred_type in (CvPassageType.EXPERIENCE, CvPassageType.PROJECT):
-        for p in passages:
+        for p in rewritable:
             if p.passage_type == preferred_type:
                 return p
-    return passages[0] if passages else None
+    return rewritable[0]

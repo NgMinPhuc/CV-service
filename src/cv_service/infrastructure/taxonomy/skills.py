@@ -30,6 +30,7 @@ _EXTRA_SURFACE_ALIASES: dict[str, list[str]] = {
     "javascript": ["javascript", "ecmascript"],
     "typescript": ["typescript"],
     "golang": ["golang"],
+    "langchain": ["langchainjs", "langchain.js", "langchain-js"],
 }
 
 # Over-generic one-word aliases in taxonomy/skills.yaml that match ordinary prose
@@ -55,6 +56,7 @@ class _ProseRejectRule:
     after: re.Pattern[str] | None = None
     lowercase_only: bool = False
     lowercase_after: re.Pattern[str] | None = None
+    reject_lowercase_non_list: bool = False
 
 
 # Reject clear ordinary-English prose uses of skill names while matching by default.
@@ -115,16 +117,32 @@ _PROSE_REJECT_RULES: dict[str, _ProseRejectRule] = {
         before=re.compile(r"(?i)\b(?:the|a|our|as\s+the)\s+$"),
         after=re.compile(r"(?i)^\s+of\b"),
     ),
+    "beam": _ProseRejectRule(
+        term="beam",
+        reject_lowercase_non_list=True,
+    ),
+    "r-lang": _ProseRejectRule(
+        term="r",
+        after=re.compile(
+            r"^(?:\s*&\s*[Dd]\b|"
+            r"\.?\s+(?!(?:Programming|Language|Studio|Shiny|Markdown|Packages?|Scripts?|"
+            r"Core|Data|Statistics|Analytics|SQL|Python)\b)[A-Z][a-z]{2,}\b)"
+        ),
+    ),
 }
 
 _LIST_ADJACENT_BEFORE_RE = re.compile(r"[,/;|(][ \t]*$")
 _LIST_ADJACENT_AFTER_RE = re.compile(r"^[ \t]*[,/;|)]")
 
 _NICE_TO_HAVE_HEADING_RE = re.compile(
-    r"(?i)^(?:nice\s+to\s+have|preferred(?:\s+(?:qualifications?|skills?|experience))?|"
+    r"(?i)^(?:nice\s+to\s+haves?|preferred(?:\s+(?:qualifications?|skills?|experience))?|"
     r"bonus(?:\s+(?:skills?|points?))?|optional|good\s+to\s+have|plus|"
     r"(?:while\s+)?not\s+required|added\s+plus|"
     r"ưu\s+tiên|điểm\s+cộng)\b"
+)
+_ABOUT_COMPANY_HEADING_RE = re.compile(
+    r"(?i)^(?:about\s+(?:us|the\s+company|our\s+company|the\s+team)|who\s+we\s+are|"
+    r"our\s+mission|company\s+overview|giới\s+thiệu(?:\s+(?:chung|công\s+ty))?)\b"
 )
 _REQUIRED_HEADING_RE = re.compile(
     r"(?i)^(?:(?:(?:minimum|basic|key|core|essential)\s+)?(?:requirements?|qualifications?)|"
@@ -132,6 +150,8 @@ _REQUIRED_HEADING_RE = re.compile(
     r"must\s+have|"
     r"(?:(?:key|core|job|role)\s+)?responsibilities|"
     r"what\s+you(?:'ll|\s+will)\s+(?:do|be\s+doing|own|build|bring)|"
+    r"you\s+will|"
+    r"ideally\s+you(?:'d|\s+would)\s+have|"
     r"what\s+you\s+(?:need|bring)|"
     r"what\s+we(?:'re|\s+are)\s+looking\s+for|"
     r"who\s+you\s+are|"
@@ -143,9 +163,16 @@ _REQUIRED_HEADING_RE = re.compile(
 )
 _INLINE_OPTIONAL_RE = re.compile(
     r"(?i)\b(?:nice\s+to\s+have|preferred|bonus|a\s+plus|optional|familiarity\s+with|"
-    r"not\s+required|ưu\s+tiên)\b"
+    r"exposure\s+to|ưu\s+tiên)\b"
+)
+_EXPLICIT_NOT_REQUIRED_RE = re.compile(
+    r"(?i)\b(?:not\s+(?:required|needed|necessary|mandatory)|"
+    r"no\s+(?:prior\s+|direct\s+)?(?:experience|expertise|background|knowledge)\s+"
+    r"(?:is\s+)?(?:required|needed|necessary)|"
+    r"không\s+(?:yêu\s+cầu|bắt\s+buộc|cần))\b"
 )
 _INTRO_SECTION_WEIGHT = 0.3
+_NOT_REQUIRED_WEIGHT = 0.2
 
 _YEARS_EXP_RE = re.compile(
     r"(?i)\b(\d{1,2})\s*(?:\+|plus|\s*-\s*(\d{1,2})|\s+to\s+(\d{1,2}))?\s*"
@@ -199,6 +226,8 @@ def _is_prose_false_positive(skill_id: str, text: str, match: re.Match[str]) -> 
     after = text[match.end() :]
     if _LIST_ADJACENT_BEFORE_RE.search(before) or _LIST_ADJACENT_AFTER_RE.match(after):
         return False
+    if rule.reject_lowercase_non_list and token.islower():
+        return not bool(re.search(r"(?i)\bapache\s+$", before))
     if rule.lowercase_only and not token.islower():
         return False
     if rule.before is not None and rule.before.search(before):
@@ -351,18 +380,38 @@ class SkillTaxonomy:
         )
         in_intro_section = has_required_heading
         in_optional_section = False
+        explicitly_not_required: set[str] = set()
+        # Track inline acronyms introduced in the JD, e.g. "machine learning (ML)".
+        inline_acronyms: dict[str, str] = {}
 
         for raw_line in lines:
             line = raw_line.strip()
             if not line:
                 continue
+            for m in re.finditer(r"\(([A-Z]{2,6})\)", line):
+                prefix = line[max(0, m.start() - 40) : m.start()]
+                prefix_skills = self.extract_skill_ids(prefix)
+                if len(prefix_skills) == 1:
+                    inline_acronyms[m.group(1)] = prefix_skills[0]
+
             heading = _normalize_heading(line)
-            if _NICE_TO_HAVE_HEADING_RE.match(heading):
+            if _ABOUT_COMPANY_HEADING_RE.match(heading):
+                in_intro_section = True
+                in_optional_section = False
+            elif _NICE_TO_HAVE_HEADING_RE.match(heading):
                 in_intro_section = False
                 in_optional_section = True
             elif _REQUIRED_HEADING_RE.match(heading):
                 in_intro_section = False
                 in_optional_section = False
+
+            # Detect clauses that explicitly state a skill is not required.
+            for clause in re.split(r"[.;!?,]+|\b(?:but|nhưng)\b", line):
+                if _EXPLICIT_NOT_REQUIRED_RE.search(clause):
+                    explicitly_not_required.update(self.extract_skill_ids(clause))
+                    for acr, mapped_sid in inline_acronyms.items():
+                        if re.search(rf"\b{re.escape(acr)}\b", clause):
+                            explicitly_not_required.add(mapped_sid)
 
             if in_intro_section:
                 line_weight = _INTRO_SECTION_WEIGHT
@@ -374,6 +423,12 @@ class SkillTaxonomy:
             for skill_id in self.extract_skill_ids(line):
                 existing = weights.get(skill_id, 0.0)
                 weights[skill_id] = max(existing, line_weight)
+
+        # Skills explicitly marked as not required weigh least, even if mentioned elsewhere
+        # (unless the skill is in the job title itself).
+        for skill_id in explicitly_not_required:
+            if skill_id in weights and skill_id not in title_skills:
+                weights[skill_id] = min(weights[skill_id], _NOT_REQUIRED_WEIGHT)
 
         combined_text = unicodedata.normalize("NFC", f"{title}\n{raw_text}")
         counts: dict[str, int] = {}

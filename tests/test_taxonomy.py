@@ -282,3 +282,58 @@ def test_b7_hyphenated_project_names_and_chatgpt(taxonomy: SkillTaxonomy) -> Non
     # Mentioning ChatGPT as a tool is not openai-api skill, while OpenAI API still matches
     assert "openai-api" not in taxonomy.extract_skill_ids("Used ChatGPT to draft docs.")
     assert "openai-api" in taxonomy.extract_skill_ids("Integrated OpenAI API for summarization.")
+
+
+def test_r_lang_beam_and_langchain_precision_and_recall(taxonomy: SkillTaxonomy) -> None:
+    # False positives that must NOT match
+    fp_text = (
+        "Led R&D initiatives with R Alvarez and J. R. Morales on LiDAR beam count "
+        "and steel beam deflection."
+    )
+    fp_found = set(taxonomy.extract_skill_ids(fp_text))
+    assert "r-lang" not in fp_found
+    assert "beam" not in fp_found
+
+    # True positives that MUST match
+    tp_text = (
+        "Skills: Python, R, SQL, Apache Beam, LangChainJS. "
+        "Built data pipelines with Beam and R programming, plus LangChain.js agents."
+    )
+    tp_found = set(taxonomy.extract_skill_ids(tp_text))
+    assert {"r-lang", "beam", "langchain", "python", "sql"}.issubset(tp_found)
+
+
+def test_jd_explicit_not_required_and_company_domain_weigh_least(
+    taxonomy: SkillTaxonomy,
+) -> None:
+    jd_text = """
+We build cloud security products with Kubernetes and natural language processing (NLP) pipelines.
+While direct NLP expertise is not required, curiosity about integrating NLP workflows is helpful.
+
+Requirements:
+- Strong experience with Docker, Kubernetes, and Terraform.
+- Scripting in Python.
+
+Nice to haves:
+- Familiarity with Jenkins and GitHub Actions.
+- Exposure to NLP tooling.
+
+About Us:
+Our company builds distributed graph databases using Neo4j and Kafka.
+"""
+    skills = taxonomy.extract_jd_skills(
+        title="Platform Engineer",
+        raw_text=jd_text,
+        target_level=SkillLevel.MID,
+    )
+    by_id = {s.skill_id: s.weight for s in skills}
+    assert by_id["docker"] == 1.0
+    assert by_id["terraform-iac"] == 1.0
+    assert by_id["python"] == 1.0
+    assert by_id["jenkins"] == 0.5
+    assert by_id["github-actions"] == 0.5
+    # Company domain ("About Us") weighs less than job tools
+    assert by_id["kafka"] == 0.3
+    # Explicitly not required skill weighs least (below optional and company domain)
+    assert by_id["nlp"] == 0.2
+    assert skills[-1].skill_id == "nlp"
