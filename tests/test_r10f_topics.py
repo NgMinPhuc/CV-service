@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from cv_service.application.jd_use_cases import CreateJdUseCase
-from cv_service.domain.models import AuthContext, SkillLevel
+from cv_service.domain.models import AuthContext, Role, SkillLevel
 from cv_service.infrastructure.postgres.memory_repositories import InMemoryStore
 from cv_service.infrastructure.taxonomy.skills import SkillTaxonomy
 
@@ -43,7 +43,7 @@ async def test_only_topics_use_the_loose_match(
     taxonomy: SkillTaxonomy, memory_store: InMemoryStore
 ) -> None:
     create = CreateJdUseCase(jd_repo=memory_store, taxonomy=taxonomy)
-    auth = AuthContext(user_id="u1")
+    auth = AuthContext(user_id="u1", roles=frozenset({Role.CANDIDATE}))
     topic = await create.execute(
         auth=auth, title="Topic: postgress", raw_text="postgress", target_level=SkillLevel.MID
     )
