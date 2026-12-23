@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,17 +32,120 @@ _EXTRA_SURFACE_ALIASES: dict[str, list[str]] = {
     "golang": ["golang"],
 }
 
+# Over-generic one-word aliases in taxonomy/skills.yaml that match ordinary prose
+# or unrelated tools (e.g. "Apache Airflow" -> apache-httpd, "failure patterns" -> design-patterns).
+_IGNORED_ALIASES: dict[str, frozenset[str]] = {
+    "apache-httpd": frozenset({"apache"}),
+    "authentication": frozenset({"auth", "authenticate", "login", "logon"}),
+    "azure": frozenset({"az"}),
+    "design-patterns": frozenset({"pattern", "patterns"}),
+    "elasticsearch": frozenset({"elastic"}),
+    "entity-framework": frozenset({"ef"}),
+    "html": frozenset({"span", "div", "divs"}),
+    "http-rest": frozenset({"rest"}),
+    "oop": frozenset({"oo", "oops"}),
+    "openai-api": frozenset({"chatgpt"}),
+}
+
+
+@dataclass(frozen=True)
+class _ProseRejectRule:
+    term: str
+    before: re.Pattern[str] | None = None
+    after: re.Pattern[str] | None = None
+    lowercase_only: bool = False
+    lowercase_after: re.Pattern[str] | None = None
+
+
+# Reject clear ordinary-English prose uses of skill names while matching by default.
+_PROSE_REJECT_RULES: dict[str, _ProseRejectRule] = {
+    "go": _ProseRejectRule(
+        term="go",
+        before=re.compile(r"(?i)\b(?:to|will|can|you|we|as\s+you|let['’]s|on\s+the|good\s+to)\s+$"),
+        after=re.compile(
+            r"(?i)^\s+(?:above|ahead|beyond|back|deep|deeper|further|live|through|"
+            r"the\s+extra|wrong|for\s+it)\b"
+        ),
+        lowercase_after=re.compile(r"(?i)^\s+to\b"),
+    ),
+    "react": _ProseRejectRule(
+        term="react",
+        before=re.compile(r"(?i)\b(?:we|they|you|to|will|can|should|must)\s+$"),
+        after=re.compile(r"(?i)^\s+(?:to|quickly|fast|rapidly|immediately)\b"),
+        lowercase_only=True,
+    ),
+    "express": _ProseRejectRule(
+        term="express",
+        after=re.compile(
+            r"(?i)^\s+(?:interest|your(?:self)?|their|our|his|her|my|written|consent|"
+            r"opinions?|views?|ideas?|concerns?|gratitude|thanks|feelings?)\b"
+        ),
+    ),
+    "spring": _ProseRejectRule(
+        term="spring",
+        before=re.compile(r"(?i)\b(?:in\s+the|this|next|last|every|during)\s+$"),
+        after=re.compile(
+            r"(?i)^\s+(?:20\d{2}|semester|internship|term|quarter|break|cohort|class)\b"
+        ),
+    ),
+    "swift": _ProseRejectRule(
+        term="swift",
+        after=re.compile(
+            r"(?i)^\s+(?:response|action|resolution|delivery|decisions?|execution|"
+            r"turnaround|recovery)\b"
+        ),
+    ),
+    "spark": _ProseRejectRule(
+        term="spark",
+        after=re.compile(
+            r"(?i)^\s+(?:joy|curiosity|interest|change|innovation|creativity|"
+            r"ideas?|conversations?|discussions?)\b"
+        ),
+    ),
+    "boost": _ProseRejectRule(
+        term="boost",
+        before=re.compile(r"(?i)\b(?:a|to|will|can)\s+$"),
+        after=re.compile(
+            r"(?i)^\s+(?:productivity|performance|efficiency|growth|revenue|"
+            r"engagement|morale|your|our|the)\b"
+        ),
+    ),
+    "backbone": _ProseRejectRule(
+        term="backbone",
+        before=re.compile(r"(?i)\b(?:the|a|our|as\s+the)\s+$"),
+        after=re.compile(r"(?i)^\s+of\b"),
+    ),
+}
+
+_LIST_ADJACENT_BEFORE_RE = re.compile(r"[,/;|(][ \t]*$")
+_LIST_ADJACENT_AFTER_RE = re.compile(r"^[ \t]*[,/;|)]")
+
 _NICE_TO_HAVE_HEADING_RE = re.compile(
-    r"(?i)^(?:nice\s+to\s+have|preferred(?:\s+qualifications?|\s+skills?)?|"
-    r"bonus(?:\s+skills?|\s+points?)?|optional|good\s+to\s+have|plus)\s*:?"
+    r"(?i)^(?:nice\s+to\s+have|preferred(?:\s+(?:qualifications?|skills?|experience))?|"
+    r"bonus(?:\s+(?:skills?|points?))?|optional|good\s+to\s+have|plus|"
+    r"(?:while\s+)?not\s+required|added\s+plus|"
+    r"ưu\s+tiên|điểm\s+cộng)\b"
 )
 _REQUIRED_HEADING_RE = re.compile(
-    r"(?i)^(?:requirements?|required(?:\s+qualifications?|\s+skills?)?|must\s+have|"
-    r"qualifications?|responsibilities|what\s+you(?:'ll|\s+will)\s+do|about\s+the\s+role)\s*:?"
+    r"(?i)^(?:(?:(?:minimum|basic|key|core|essential)\s+)?(?:requirements?|qualifications?)|"
+    r"required(?:\s+(?:qualifications?|skills?|experience|skills?\s+and\s+experience))?|"
+    r"must\s+have|"
+    r"(?:(?:key|core|job|role)\s+)?responsibilities|"
+    r"what\s+you(?:'ll|\s+will)\s+(?:do|be\s+doing|own|build|bring)|"
+    r"what\s+you\s+(?:need|bring)|"
+    r"what\s+we(?:'re|\s+are)\s+looking\s+for|"
+    r"who\s+you\s+are|"
+    r"you\s+(?:might|may)\s+be\s+a\s+(?:good\s+)?fit\s+if|"
+    r"we(?:'d|\s+would)\s+love\s+to\s+hear\s+from\s+you\s+if|"
+    r"about\s+the\s+role|"
+    r"yêu\s+cầu(?:\s+(?:công\s+việc|ứng\s+viên|chuyên\s+môn))?|"
+    r"mô\s+tả\s+công\s+việc|nhiệm\s+vụ|trách\s+nhiệm)\b"
 )
 _INLINE_OPTIONAL_RE = re.compile(
-    r"(?i)\b(?:nice\s+to\s+have|preferred|bonus|a\s+plus|optional|familiarity\s+with)\b"
+    r"(?i)\b(?:nice\s+to\s+have|preferred|bonus|a\s+plus|optional|familiarity\s+with|"
+    r"not\s+required|ưu\s+tiên)\b"
 )
+_INTRO_SECTION_WEIGHT = 0.3
 
 _YEARS_EXP_RE = re.compile(
     r"(?i)\b(\d{1,2})\s*(?:\+|plus|\s*-\s*(\d{1,2})|\s+to\s+(\d{1,2}))?\s*"
@@ -60,18 +164,50 @@ class SkillEntry:
     aliases: tuple[str, ...]
 
 
+def _normalize_heading(line: str) -> str:
+    """Normalize markdown decorations and curly apostrophes for heading matching."""
+    cleaned = line.strip().lstrip("#").strip().strip("*_").strip()
+    return cleaned.replace("\u2019", "'").replace("\u2018", "'")
+
+
 def _build_term_pattern(term: str) -> re.Pattern[str]:
-    """Build a case-insensitive boundary-aware regex handling C++, C#, Node.js, .NET, CI/CD."""
+    """Build a Unicode boundary-aware regex handling C++, C#, Node.js, .NET, CI/CD."""
     escaped = re.escape(term)
-    # Left boundary: not preceded by alphanumeric or underscore (or dot if term starts with alpha)
-    left = r"(?<![A-Za-z0-9_])"
-    # Right boundary: exclude alphanumeric, underscore, or +/# so 'c' won't match 'c++'/'c#'
-    right = r"(?![A-Za-z0-9_+#])"
-    # For very short alphanumeric tokens (e.g. "go", "c", "r"), also exclude hyphenated words
+    # Left boundary: not preceded by any Unicode word char, combining mark, or word-glued hyphen
+    # (so "acme-bootstrap" does not match "bootstrap", while "Python-based" still matches "Python").
+    left = r"(?<![\w\u0300-\u036f])(?<![\w\u0300-\u036f]-)"
+    # Right boundary: exclude Unicode word char, combining mark, or +/# (so 'c' != 'c++'/'c#')
+    right = r"(?![\w\u0300-\u036f+#])"
+    # For very short tokens (e.g. "go", "c", "r"), also exclude hyphenated/dotted names
+    # (allow "/" so "python/go" matches, and allow sentence-ending "." when not followed by \w).
     if len(term) <= 2 and term.isalnum():
-        left = r"(?<![A-Za-z0-9_\-./])"
-        right = r"(?![A-Za-z0-9_+#\-./])"
+        left = r"(?<![\w\u0300-\u036f\-.])"
+        right = r"(?![\w\u0300-\u036f+#\-])(?!\.\w)"
     return re.compile(f"{left}{escaped}{right}", re.IGNORECASE)
+
+
+def _is_prose_false_positive(skill_id: str, text: str, match: re.Match[str]) -> bool:
+    """Return True when a match is a clear ordinary-English prose use of a skill name."""
+    rule = _PROSE_REJECT_RULES.get(skill_id)
+    if rule is None:
+        return False
+    token = match.group(0)
+    if token.lower() != rule.term:
+        return False
+
+    before = text[: match.start()]
+    after = text[match.end() :]
+    if _LIST_ADJACENT_BEFORE_RE.search(before) or _LIST_ADJACENT_AFTER_RE.match(after):
+        return False
+    if rule.lowercase_only and not token.islower():
+        return False
+    if rule.before is not None and rule.before.search(before):
+        return True
+    if rule.after is not None and rule.after.match(after):
+        return True
+    return bool(
+        token.islower() and rule.lowercase_after is not None and rule.lowercase_after.match(after)
+    )
 
 
 class SkillTaxonomy:
@@ -79,10 +215,11 @@ class SkillTaxonomy:
 
     def __init__(self, entries: list[SkillEntry]) -> None:
         self._entries = {e.skill_id: e for e in entries}
-        self._compiled: list[tuple[str, list[re.Pattern[str]]]] = []
+        self._compiled: list[tuple[str, re.Pattern[str]]] = []
         for entry in entries:
+            ignored = _IGNORED_ALIASES.get(entry.skill_id, frozenset())
             terms: set[str] = {entry.skill_id, entry.name}
-            terms.update(entry.aliases)
+            terms.update(a for a in entry.aliases if a.strip().lower() not in ignored)
             for extra in _EXTRA_SURFACE_ALIASES.get(entry.skill_id, []):
                 terms.add(extra)
             # Add space-separated variants for hyphenated aliases ("spring-boot" -> "spring boot")
@@ -95,7 +232,8 @@ class SkillTaxonomy:
                 if "-" in cleaned and len(cleaned) >= 4:
                     expanded.add(cleaned.replace("-", " "))
             patterns = [_build_term_pattern(t) for t in sorted(expanded, key=len, reverse=True)]
-            self._compiled.append((entry.skill_id, patterns))
+            combined = re.compile("|".join(p.pattern for p in patterns), re.IGNORECASE)
+            self._compiled.append((entry.skill_id, combined))
 
     @classmethod
     def from_yaml(cls, path: Path) -> SkillTaxonomy:
@@ -122,13 +260,34 @@ class SkillTaxonomy:
         entry = self._entries.get(skill_id)
         return SkillRef(skill_id=skill_id, name=entry.name if entry else skill_id)
 
+    def _valid_matches(
+        self,
+        skill_id: str,
+        pattern: re.Pattern[str],
+        normalized_text: str,
+    ) -> list[re.Match[str]]:
+        if skill_id not in _PROSE_REJECT_RULES:
+            return list(pattern.finditer(normalized_text))
+        return [
+            m
+            for m in pattern.finditer(normalized_text)
+            if not _is_prose_false_positive(skill_id, normalized_text, m)
+        ]
+
     def extract_skill_ids(self, text: str) -> list[str]:
         """Extract sorted, deduplicated canonical skill IDs mentioned in text."""
         if not text:
             return []
+        normalized = unicodedata.normalize("NFC", text)
         found: list[str] = []
-        for skill_id, patterns in self._compiled:
-            if any(p.search(text) for p in patterns):
+        for skill_id, pattern in self._compiled:
+            if skill_id not in _PROSE_REJECT_RULES:
+                if pattern.search(normalized):
+                    found.append(skill_id)
+            elif any(
+                not _is_prose_false_positive(skill_id, normalized, m)
+                for m in pattern.finditer(normalized)
+            ):
                 found.append(skill_id)
         return sorted(set(found))
 
@@ -178,29 +337,63 @@ class SkillTaxonomy:
         raw_text: str,
         target_level: SkillLevel,
     ) -> list[JdSkill]:
-        """Extract JD skills with section-aware weights (required=1.0, nice-to-have=0.5)."""
+        """Extract JD skills with section-aware weights (required=1.0, optional=0.5, intro=0.3)."""
         weights: dict[str, float] = {}
-        in_optional_section = False
+        title_skills = set(self.extract_skill_ids(title))
 
         # Title mentions are always required (weight=1.0)
-        for skill_id in self.extract_skill_ids(title):
+        for skill_id in title_skills:
             weights[skill_id] = 1.0
 
-        for raw_line in raw_text.splitlines():
+        lines = raw_text.splitlines()
+        has_required_heading = any(
+            _REQUIRED_HEADING_RE.match(_normalize_heading(line)) for line in lines if line.strip()
+        )
+        in_intro_section = has_required_heading
+        in_optional_section = False
+
+        for raw_line in lines:
             line = raw_line.strip()
             if not line:
                 continue
-            if _NICE_TO_HAVE_HEADING_RE.match(line):
+            heading = _normalize_heading(line)
+            if _NICE_TO_HAVE_HEADING_RE.match(heading):
+                in_intro_section = False
                 in_optional_section = True
-            elif _REQUIRED_HEADING_RE.match(line):
+            elif _REQUIRED_HEADING_RE.match(heading):
+                in_intro_section = False
                 in_optional_section = False
 
-            line_weight = 0.5 if (in_optional_section or _INLINE_OPTIONAL_RE.search(line)) else 1.0
+            if in_intro_section:
+                line_weight = _INTRO_SECTION_WEIGHT
+            elif in_optional_section or _INLINE_OPTIONAL_RE.search(line):
+                line_weight = 0.5
+            else:
+                line_weight = 1.0
+
             for skill_id in self.extract_skill_ids(line):
                 existing = weights.get(skill_id, 0.0)
                 weights[skill_id] = max(existing, line_weight)
 
+        combined_text = unicodedata.normalize("NFC", f"{title}\n{raw_text}")
+        counts: dict[str, int] = {}
+        first_positions: dict[str, int] = {}
+        for skill_id, pattern in self._compiled:
+            if skill_id not in weights:
+                continue
+            matches = self._valid_matches(skill_id, pattern, combined_text)
+            counts[skill_id] = len(matches)
+            first_positions[skill_id] = matches[0].start() if matches else len(combined_text)
+
         return [
             JdSkill(skill_id=skill_id, required_level=target_level, weight=weight)
-            for skill_id, weight in sorted(weights.items(), key=lambda kv: (-kv[1], kv[0]))
+            for skill_id, weight in sorted(
+                weights.items(),
+                key=lambda kv: (
+                    -kv[1],
+                    kv[0] not in title_skills,
+                    -counts.get(kv[0], 0),
+                    first_positions.get(kv[0], len(combined_text)),
+                ),
+            )
         ]

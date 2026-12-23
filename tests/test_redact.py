@@ -47,3 +47,16 @@ def test_redact_strips_all_pii_categories() -> None:
 def test_redact_does_not_treat_passage_first_line_as_name() -> None:
     passage = "Payment Gateway Service\nBuilt Python APIs."
     assert redact_pii(passage) == passage
+
+
+def test_redact_schemeless_personal_links_preserves_tech_names() -> None:
+    sample = (
+        "Built apps with Next.js, Node.js, Socket.IO, and ASP.NET. "
+        "See someuser.github.io/portfolio and linkedin.com/in/someuser or myname.dev/cv."
+    )
+    cleaned = redact_pii(sample)
+    assert "someuser.github.io" not in cleaned
+    assert "linkedin.com/in/someuser" not in cleaned
+    assert "myname.dev/cv" not in cleaned
+    for tech in ("Next.js", "Node.js", "Socket.IO", "ASP.NET"):
+        assert tech in cleaned

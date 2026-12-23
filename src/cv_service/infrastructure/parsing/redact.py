@@ -7,7 +7,13 @@ import re
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _URL_RE = re.compile(
     r"(?:https?://|www\.)[^\s,;)\]>]+|"
-    r"\b(?:linkedin\.com|github\.com|gitlab\.com|bitbucket\.org|twitter\.com|x\.com)/[^\s,;)\]>]+",
+    r"\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\."
+    r"(?:github\.io|gitlab\.io|vercel\.app|netlify\.app|pages\.dev|herokuapp\.com)"
+    r"(?:/[^\s,;)\]>]*)?|"
+    r"\b(?:[A-Za-z0-9-]+\.)*(?:linkedin\.com|github\.com|gitlab\.com|bitbucket\.org|"
+    r"twitter\.com|x\.com|medium\.com|dev\.to|behance\.net|dribbble\.com)/[^\s,;)\]>]+|"
+    r"\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\."
+    r"(?:com|org|dev|me|app|site|xyz|co|vn|info|tech)/[^\s,;)\]>]+",
     re.IGNORECASE,
 )
 _PHONE_RE = re.compile(
