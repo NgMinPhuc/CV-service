@@ -92,6 +92,8 @@ _TIGHT_TECH_ADJACENT_RE = re.compile(
     r"cloud|vpc|vpcs|compute|storage|infrastructure|private|tcp|udp|dns|vpn|firewall|routing|"
     r"giao\s+diện|lập\s+trình|ngôn\s+ngữ)\b"
 )
+_VERSION_AFTER_RE = re.compile(r"^\s+[1-9]\d?(?:\.\d+)*\b")
+_GENERAL_CATEGORIES: frozenset[str] = frozenset({"fundamentals", "testing", "security"})
 _SPACED_SINGLE_LETTER_BEFORE_RE = re.compile(r"(?:^|\s)[^\W\d_]\s+$", re.UNICODE)
 _SPACED_SINGLE_LETTER_AFTER_RE = re.compile(r"^\s+[^\W\d_](?:\s|$)", re.UNICODE)
 _SENTENCE_START_SKILL_RE = re.compile(r"(?:^|[\n.!?:•*▪◦–—|(/])\s*$")
@@ -124,9 +126,14 @@ _PROSE_REJECT_RULES: dict[str, _ProseRejectRule] = {
     ),
     "spring": _ProseRejectRule(
         term="spring",
-        before=re.compile(r"(?i)\b(?:in\s+the|this|next|last|every|during)\s+$"),
+        before=re.compile(
+            r"(?i)(?:\b(?:in\s+the|this|next|last|every|during)\s+|"
+            r"\b(?:summer|fall|autumn|winter)(?:\s+20\d{2})?\s*(?:/|&|and|or)\s*)$"
+        ),
         after=re.compile(
-            r"(?i)^(?:\s*/\s*summer\b|\s+(?:20\d{2}|semester|internship|term|quarter|break|cohort|class)\b)"
+            r"(?i)^(?:\s*(?:/|&|and|or)\s*(?:summer|fall|autumn|winter)\b|"
+            r"\s+(?:20\d{2}|semester|intern(?:ship)?|term|quarter|break|cohort|class|start|intake|"
+            r"season)\b|\s+['’]\d{2}\b)"
         ),
     ),
     "swift": _ProseRejectRule(
@@ -413,6 +420,10 @@ class SkillTaxonomy:
         if token[0].isupper() and not _SENTENCE_START_SKILL_RE.search(before_line):
             return True
 
+        # 3b) Capitalized skill followed by a short version number (e.g. "Spring 5", "React 18")
+        if token[0].isupper() and _VERSION_AFTER_RE.match(after_line):
+            return True
+
         # 4) Tight tech-compound word immediately adjacent (e.g. "Go developer", "react components")
         tight_window = f"{before_line[-25:]} {after_line[:25]}"
         if _TIGHT_TECH_ADJACENT_RE.search(tight_window):
@@ -524,6 +535,10 @@ class SkillTaxonomy:
         if _JUNIOR_KW_RE.search(normalized_text):
             return SkillLevel.JUNIOR
         return SkillLevel.MID
+
+    def _is_general_category(self, skill_id: str) -> bool:
+        entry = self._entries.get(skill_id)
+        return entry is not None and entry.category in _GENERAL_CATEGORIES
 
     def extract_jd_skills(
         self,
@@ -638,6 +653,7 @@ class SkillTaxonomy:
                 key=lambda kv: (
                     -kv[1],
                     kv[0] not in title_skills,
+                    self._is_general_category(kv[0]),
                     -counts.get(kv[0], 0),
                     first_positions.get(kv[0], len(combined_text)),
                 ),

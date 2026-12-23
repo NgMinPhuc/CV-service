@@ -1594,6 +1594,7 @@ skills:
     so_tag: apache-spark
     so_tag_count: 82162
     aliases:
+      - pyspark
       - apache-spark
       - spark-cluster-framework
   - id: spring
@@ -1605,9 +1606,14 @@ skills:
     so_tag: spring
     so_tag_count: 211091
     aliases:
+      - spring-boot
+      - spring-cloud
       - spring-config
+      - spring-data
       - spring-framework
       - spring-java-config
+      - spring-mvc
+      - spring-security
   - id: spring-webflux
     name: Spring WebFlux
     category: web
@@ -1683,6 +1689,7 @@ skills:
     so_tag: swift
     so_tag_count: 333440
     aliases:
+      - swiftui
       - swift-language
       - swift1.2
   - id: symfony
