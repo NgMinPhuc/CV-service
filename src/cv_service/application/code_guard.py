@@ -167,7 +167,7 @@ _INFLATION_FAMILIES: tuple[tuple[str, re.Pattern[str], SuggestionGuardStatus], .
     (
         "manage",
         re.compile(
-            r"(?i)\b(?:manag(?:e|es|ed|ing|er|ement)|own(?:s|ed|ing|ership)|"
+            r"(?i)\b(?:manag(?:e|es|ed|ing|er|ement)|own(?:s|ed|ing|er|ership)|"
             r"(?:took|take|taking)\s+ownership|responsible\s+for|in\s+charge\s+of|"
             r"overs(?:aw|ee|eeing|een)|coordinat(?:e|es|ed|ing)|hir(?:e|ed|ing)|"
             r"quản\s+lý|phụ\s+trách|đảm\s+nhiệm|điều\s+phối)\b"
@@ -197,8 +197,8 @@ _INFLATION_FAMILIES: tuple[tuple[str, re.Pattern[str], SuggestionGuardStatus], .
     (
         "solo",
         re.compile(
-            r"(?i)\b(?:alone|by\s+myself|independently|single-?handedly|solely|"
-            r"một\s+mình|tự\s+(?:xây\s+dựng|phát\s+triển|làm|thiết\s+kế|triển\s+khai))\b"
+            r"(?i)\b(?:alone|by\s+myself|independently|single-?handedly|sole(?:ly)?|"
+            r"một\s+mình|duy\s+nhất|tự\s+(?:xây\s+dựng|phát\s+triển|làm|thiết\s+kế|triển\s+khai))\b"
         ),
         SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM,
     ),
@@ -214,7 +214,10 @@ _INFLATION_FAMILIES: tuple[tuple[str, re.Pattern[str], SuggestionGuardStatus], .
     ),
     (
         "expert",
-        re.compile(r"(?i)\b(?:expert|highly\s+proficient|mastery|thành\s+thạo)\b"),
+        re.compile(
+            r"(?i)\b(?:expert(?:ise)?|specialist|highly\s+proficient|mastery|"
+            r"deep\s+(?:knowledge|expertise)|thành\s+thạo|chuyên\s+gia|chuyên\s+sâu)\b"
+        ),
         SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM,
     ),
     (
@@ -247,9 +250,45 @@ _INFLATION_FAMILIES: tuple[tuple[str, re.Pattern[str], SuggestionGuardStatus], .
     ),
 )
 
-# S8(c): Genuine negation (excluding "not only ... but also" and "không cần") and clear reversal.
+# S8(c) / C5: Genuine negation, absence-to-achievement, ongoing-vs-finished, and role preservation.
 _NEGATION_RE = re.compile(
     r"(?i)\b(?:did\s+not|didn['’]t|do\s+not|don['’]t|never|no\s+longer|chưa)\b"
+)
+_ABSENCE_RE = re.compile(r"(?i)\b(?:no|without|lacks?|zero|không\s+có|không\s+dùng|thiếu)\b")
+_ELIMINATION_RE = re.compile(
+    r"(?i)\b(?:eliminat(?:e|es|ed|ing)|eradicat(?:e|es|ed|ing)|remov(?:e|es|ed|ing)|"
+    r"abolish(?:ed|ing)?|loại\s+bỏ|xóa\s+bỏ)\b"
+)
+_ONGOING_MARKER_RE = re.compile(
+    r"(?i)\b(?:present|current(?:ly)?|ongoing|in\s+progress|under\s+development|"
+    r"working\s+on|hiện\s+tại|đến\s+nay|đang)\b"
+)
+_ONGOING_LEAD_VERB_RE = re.compile(
+    r"(?im)^\s*(?:[-•*]\s+)?(?:building|developing|maintaining|managing|leading|designing|"
+    r"implementing|working|running|operating|learning|studying|exploring)\b"
+)
+_FINISHED_LEAD_VERB_RE = re.compile(
+    r"(?im)^\s*(?:[-•*]\s+)?(?:built|developed|maintained|managed|led|designed|implemented|"
+    r"completed|finished|delivered|launched|migrated|đã\s+hoàn\s+thành|đã\s+xây\s+dựng)\b"
+)
+_PRESERVED_ROLE_FAMILIES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "lead",
+        re.compile(
+            r"(?i)\b(?:lead(?:s|ing|er|ership)?|led|head(?:ed|ing)?|spearhead(?:ed|ing)?|"
+            r"dẫn\s+dắt|trưởng\s+nhóm|chủ\s+trì|lãnh\s+đạo)\b"
+        ),
+    ),
+    (
+        "solo",
+        re.compile(
+            r"(?i)\b(?:alone|by\s+myself|single-?handedly|sole(?:ly)?|một\s+mình|duy\s+nhất)\b"
+        ),
+    ),
+    (
+        "owner",
+        re.compile(r"(?i)\b(?:own(?:s|ed|ing|er|ership)|phụ\s+trách|đảm\s+nhiệm)\b"),
+    ),
 )
 _DECREASE_RE = re.compile(
     r"(?i)\b(?:reduc(?:ed|ing|e)|cut|lower(?:ed|ing)?|decreas(?:ed|ing|e)|"
@@ -415,21 +454,54 @@ def _added_proper_names(baseline: str, suggested: str) -> bool:
     )
 
 
-def _check_inflation_families(baseline: str, suggested: str) -> SuggestionGuardStatus | None:
-    """Return a DOWNGRADED_* status if suggested enters an inflation family absent from baseline."""
+def _check_inflation_families(
+    baseline: str, suggested: str
+) -> tuple[SuggestionGuardStatus, str] | None:
+    """Return (status, rule_name) if suggested enters an inflation family absent from baseline."""
     base_nfc = unicodedata.normalize("NFC", baseline)
     sugg_nfc = unicodedata.normalize("NFC", suggested)
-    for _name, pattern, status in _INFLATION_FAMILIES:
+    for name, pattern, status in _INFLATION_FAMILIES:
         if pattern.search(sugg_nfc) and not pattern.search(base_nfc):
-            return status
+            return status, f"inflation_{name}"
+    return None
+
+
+def _dropped_role_claim(original: str, suggested: str) -> str | None:
+    """Return rule name if a lead/solo/owner claim in original was dropped in suggested."""
+    orig_nfc = unicodedata.normalize("NFC", original)
+    sugg_nfc = unicodedata.normalize("NFC", suggested)
+    for name, pattern in _PRESERVED_ROLE_FAMILIES:
+        if pattern.search(orig_nfc) and not pattern.search(sugg_nfc):
+            return f"dropped_role_{name}"
+    return None
+
+
+def _ongoing_vs_finished_flipped(original: str, suggested: str) -> str | None:
+    """Return rule name if ongoing work was turned into finished work or vice versa (C5)."""
+    orig_nfc = unicodedata.normalize("NFC", original)
+    sugg_nfc = unicodedata.normalize("NFC", suggested)
+    orig_lead_ing = bool(_ONGOING_LEAD_VERB_RE.search(orig_nfc))
+    sugg_lead_ing = bool(_ONGOING_LEAD_VERB_RE.search(sugg_nfc))
+    orig_ongoing = bool(_ONGOING_MARKER_RE.search(orig_nfc)) or orig_lead_ing
+    sugg_ongoing = bool(_ONGOING_MARKER_RE.search(sugg_nfc)) or sugg_lead_ing
+    if orig_ongoing and not sugg_ongoing:
+        return "ongoing_turned_finished"
+    if sugg_ongoing and not orig_ongoing:
+        return "finished_turned_ongoing"
     return None
 
 
 def _reversed_direction_or_negation(original: str, suggested: str) -> bool:
-    """Return True if negation, increase/decrease direction, or a from-A-to-B pair flipped."""
+    """Return True if negation, absence-to-achievement, or direction/pair flipped."""
     orig_nfc = unicodedata.normalize("NFC", original)
     sugg_nfc = unicodedata.normalize("NFC", suggested)
     if _NEGATION_RE.search(orig_nfc) and not _NEGATION_RE.search(sugg_nfc):
+        return True
+    if (
+        _ABSENCE_RE.search(orig_nfc)
+        and not _ELIMINATION_RE.search(orig_nfc)
+        and _ELIMINATION_RE.search(sugg_nfc)
+    ):
         return True
     orig_dec = bool(_DECREASE_RE.search(orig_nfc))
     orig_inc = bool(_INCREASE_RE.search(orig_nfc))
@@ -464,18 +536,22 @@ def _strengthened_hedges(original: str, suggested: str) -> bool:
     return False
 
 
-def check_draft_code_guard(
+def check_draft_code_guard_with_reason(
     draft: RewriteDraft,
     *,
     allowed_skill_ids: set[str],
     taxonomy: SkillTaxonomy,
-) -> SuggestionGuardStatus | None:
-    """Return a DOWNGRADED_* status if the draft violates code guards, else None."""
+) -> tuple[SuggestionGuardStatus | None, str | None]:
+    """Return (DOWNGRADED_* status, rule_name) on guard violation, else (None, None)."""
+    # 0) Never allow redacted placeholders in rewritten suggested_text (C9).
+    if draft.original_text.strip() and "[REDACTED_" in draft.suggested_text:
+        return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM, "redacted_placeholder"
+
     # 1) Skill hallucination check: skills in suggested_text must be a subset of CV U covered.
     suggested_skills = set(taxonomy.extract_skill_ids(draft.suggested_text))
     hallucinated = suggested_skills - allowed_skill_ids
     if hallucinated:
-        return SuggestionGuardStatus.DOWNGRADED_HALLUCINATION
+        return SuggestionGuardStatus.DOWNGRADED_HALLUCINATION, "hallucinated_skill"
 
     # 2) Metrics fabrication check: numbers in suggested_text must be a subset of original/evidence.
     baseline_text = " ".join([draft.original_text, *draft.evidence_quotes])
@@ -483,13 +559,13 @@ def check_draft_code_guard(
     suggested_numbers = extract_numbers(draft.suggested_text)
     fabricated_numbers = suggested_numbers - allowed_numbers
     if fabricated_numbers:
-        return SuggestionGuardStatus.DOWNGRADED_METRICS
+        return SuggestionGuardStatus.DOWNGRADED_METRICS, "fabricated_metrics"
 
     # 3) Fact-preservation checks for rewrites: language, numbers, taxonomy skills, proper names,
     # and involvement/hedge qualifiers in original_text must be preserved.
     if draft.original_text.strip():
         if is_vietnamese(draft.original_text) != is_vietnamese(draft.suggested_text):
-            return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM
+            return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM, "language_mismatch"
 
         original_numbers = extract_numbers(draft.original_text)
         missing_numbers = original_numbers - suggested_numbers
@@ -503,30 +579,53 @@ def check_draft_code_guard(
         ):
             missing_numbers = set()
         if missing_numbers:
-            return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM
+            return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM, "missing_numbers"
 
         original_skills = set(taxonomy.extract_skill_ids(draft.original_text))
         if original_skills - suggested_skills:
-            return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM
+            return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM, "dropped_skill"
 
         if _missing_proper_names(draft.original_text, draft.suggested_text):
-            return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM
+            return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM, "missing_proper_name"
 
         if _strengthened_hedges(draft.original_text, draft.suggested_text):
-            return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM
+            return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM, "strengthened_hedge"
 
-        inflation_status = _check_inflation_families(baseline_text, draft.suggested_text)
-        if inflation_status is not None:
-            return inflation_status
+        inflation = _check_inflation_families(baseline_text, draft.suggested_text)
+        if inflation is not None:
+            return inflation
+
+        dropped_role = _dropped_role_claim(draft.original_text, draft.suggested_text)
+        if dropped_role is not None:
+            return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM, dropped_role
+
+        tense_flip = _ongoing_vs_finished_flipped(draft.original_text, draft.suggested_text)
+        if tense_flip is not None:
+            return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM, tense_flip
 
         if _reversed_direction_or_negation(draft.original_text, draft.suggested_text):
-            return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM
+            return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM, "reversed_negation_or_direction"
 
         if _added_proper_names(baseline_text, draft.suggested_text):
-            return SuggestionGuardStatus.DOWNGRADED_HALLUCINATION
+            return SuggestionGuardStatus.DOWNGRADED_HALLUCINATION, "added_proper_name"
 
     # 4) Rationale must be user-facing and never leak internal field names.
     if draft.rationale and _INTERNAL_IDENTIFIER_RE.search(draft.rationale):
-        return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM
+        return SuggestionGuardStatus.DOWNGRADED_ROLE_CLAIM, "internal_identifier_in_rationale"
 
-    return None
+    return None, None
+
+
+def check_draft_code_guard(
+    draft: RewriteDraft,
+    *,
+    allowed_skill_ids: set[str],
+    taxonomy: SkillTaxonomy,
+) -> SuggestionGuardStatus | None:
+    """Return a DOWNGRADED_* status if the draft violates code guards, else None."""
+    status, _ = check_draft_code_guard_with_reason(
+        draft,
+        allowed_skill_ids=allowed_skill_ids,
+        taxonomy=taxonomy,
+    )
+    return status

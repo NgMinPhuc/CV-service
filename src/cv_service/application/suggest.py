@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime
 
-from cv_service.application.code_guard import check_draft_code_guard
+from cv_service.application.code_guard import check_draft_code_guard_with_reason
 from cv_service.domain.errors import (
     CostCapExceededError,
     ExternalServiceError,
@@ -278,7 +278,7 @@ class SuggestImprovementsUseCase:
         survivors: list[tuple[int, RewriteDraft]] = []
 
         for idx, draft in enumerate(drafts):
-            code_violation = check_draft_code_guard(
+            code_violation, guard_rule = check_draft_code_guard_with_reason(
                 draft,
                 allowed_skill_ids=allowed_skill_ids,
                 taxonomy=self._taxonomy,
@@ -286,6 +286,17 @@ class SuggestImprovementsUseCase:
             evaluated.append((draft, code_violation))
             if code_violation is None:
                 survivors.append((idx, draft))
+            else:
+                logger.info(
+                    "suggest_draft_blocked_by_code_guard",
+                    extra={
+                        "cv_id": cv.cv_id,
+                        "jd_id": jd.jd_id,
+                        "skill_id": draft.skill_id,
+                        "guard_status": code_violation.value,
+                        "guard_rule": guard_rule,
+                    },
+                )
 
         # ── Stage 4: G2 Output Guard (1 call if survivors non-empty; 0 if empty)
         guard_unavailable = False
@@ -543,14 +554,14 @@ def _is_identical_rewrite(original: str, suggested: str) -> bool:
 
 
 def _is_rewritable_passage(text: str) -> bool:
-    """Filter out heading-only passages, contact blocks, and publication lists."""
+    """Filter out heading-only passages, contact blocks, placeholders, and publication lists."""
     stripped = text.strip()
     if len(stripped) < 40 or len(stripped.split()) < 7:
         return False
-    redacted_count = stripped.count("[REDACTED_")
-    without_placeholders = re.sub(r"\[REDACTED_[A-Z_]+\]", "", stripped)
-    alpha_chars = sum(1 for c in without_placeholders if c.isalpha())
-    if alpha_chars < 25 or (redacted_count >= 2 and alpha_chars < 60):
+    if "[REDACTED_" in stripped:
+        return False
+    alpha_chars = sum(1 for c in stripped if c.isalpha())
+    if alpha_chars < 25:
         return False
     return not _PUBLICATION_RE.search(stripped)
 

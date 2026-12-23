@@ -183,6 +183,21 @@ def _strip_diacritics(text: str) -> str:
     )
 
 
+_LETTER_SPACED_LINE_RE = re.compile(r"^(?:[^\W\d_][ \t]+){3,}[^\W\d_]:?$", re.UNICODE)
+
+
+def _join_letter_spaced_line(line: str) -> str:
+    """Join letter-spaced headings like 'E X P E R I E N C E' or 'K I N H  N G H I Ệ M'."""
+    stripped = line.strip()
+    if not _LETTER_SPACED_LINE_RE.match(stripped):
+        return stripped
+    trailing_colon = ":" if stripped.endswith(":") else ""
+    body = stripped[:-1].rstrip() if trailing_colon else stripped
+    groups = re.split(r"[ \t]{2,}", body)
+    joined = " ".join("".join(g.split()) for g in groups if g.strip())
+    return f"{joined}{trailing_colon}"
+
+
 def normalize_text(text: str) -> str:
     """Normalize ligatures, line endings, bullet symbols, and excess whitespace."""
     # Drop private-use characters (e.g. font-specific icon/ligature glyphs) rather than guessing.
@@ -192,7 +207,9 @@ def normalize_text(text: str) -> str:
     text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
     # Normalize common unicode bullets and markdown "* " / "– " bullets (not "**bold**") to "- "
     text = re.sub(r"(?m)^[ \t]*(?:[•▪●◦‣⁃▸►➢➤✓✔■□]\s*|[–*][ \t]+)", "- ", text)
-    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.split("\n")]
+    lines = [
+        re.sub(r"[ \t]+", " ", _join_letter_spaced_line(line)).strip() for line in text.split("\n")
+    ]
     out: list[str] = []
     blank_count = 0
     pending_bullet = False
@@ -408,7 +425,8 @@ def _docx_is_list_paragraph(p_el: Any) -> bool:
 def _extract_docx_paragraph(p_el: Any) -> list[str]:
     """Extract host paragraph text and any embedded text-box paragraphs on separate lines."""
     host_chunks: list[str] = []
-    txbx_lines: list[str] = []
+    txbx_blocks: list[list[str]] = []
+    seen_txbx: set[tuple[str, ...]] = set()
 
     def _walk(node: Any) -> None:
         for child in node:
@@ -417,7 +435,11 @@ def _extract_docx_paragraph(p_el: Any) -> list[str]:
                 continue
             tag = child.tag
             if tag == qn("w:txbxContent"):
-                txbx_lines.extend(_extract_docx_blocks(child))
+                block = _extract_docx_blocks(child)
+                key = tuple(block)
+                if block and key not in seen_txbx:
+                    seen_txbx.add(key)
+                    txbx_blocks.append(block)
                 continue
             if tag == qn("w:t") and child.text:
                 host_chunks.append(child.text)
@@ -435,7 +457,8 @@ def _extract_docx_paragraph(p_el: Any) -> list[str]:
         if _docx_is_list_paragraph(p_el) and not re.match(r"^\s*[-•*]\s+", host):
             host = f"- {host}"
         result.append(host)
-    result.extend(txbx_lines)
+    for block in txbx_blocks:
+        result.extend(block)
     return result
 
 
@@ -463,6 +486,18 @@ def _has_nested_table(tc_el: Any) -> bool:
     return False
 
 
+def _is_vmerge_continuation(tc_el: Any) -> bool:
+    """Return True if a table cell is a vMerge continuation (<w:vMerge/> without restart)."""
+    tc_pr = tc_el.find(qn("w:tcPr"))
+    if tc_pr is None:
+        return False
+    vmerge = tc_pr.find(qn("w:vMerge"))
+    if vmerge is None:
+        return False
+    val = str(vmerge.get(qn("w:val"), "")).lower()
+    return val != "restart"
+
+
 def _extract_docx_blocks(parent_el: Any) -> list[str]:
     """Extract paragraphs, tables, nested tables, and content controls in document order."""
     lines: list[str] = []
@@ -473,17 +508,28 @@ def _extract_docx_blocks(parent_el: Any) -> list[str]:
         if tag == qn("w:p"):
             lines.extend(_extract_docx_paragraph(child))
         elif tag == qn("w:tbl"):
+            prev_row_key: tuple[tuple[str, ...], ...] | None = None
             for tr in _iter_docx_children(child, qn("w:tr")):
                 cell_blocks: list[list[str]] = []
+                seen_in_row: set[tuple[str, ...]] = set()
                 has_nested_tbl = False
                 for tc in _iter_docx_children(tr, qn("w:tc")):
+                    if _is_vmerge_continuation(tc):
+                        continue
                     if _has_nested_table(tc):
                         has_nested_tbl = True
                     block = _extract_docx_blocks(tc)
                     if block:
-                        cell_blocks.append(block)
+                        bkey = tuple(block)
+                        if bkey not in seen_in_row:
+                            seen_in_row.add(bkey)
+                            cell_blocks.append(block)
                 if not cell_blocks:
                     continue
+                row_key = tuple(tuple(b) for b in cell_blocks)
+                if row_key == prev_row_key:
+                    continue
+                prev_row_key = row_key
                 if not has_nested_tbl and all(len(b) == 1 for b in cell_blocks):
                     lines.append(" | ".join(b[0] for b in cell_blocks))
                 else:
@@ -500,6 +546,7 @@ def _extract_docx(data: bytes) -> str:
         doc = Document(io.BytesIO(data))
         parts: list[str] = []
         seen_headers: set[int] = set()
+        seen_header_texts: set[tuple[str, ...]] = set()
         for idx, section in enumerate(doc.sections):
             hdr = section.header
             if hdr is None:
@@ -510,7 +557,11 @@ def _extract_docx(data: bytes) -> str:
             if hdr_id in seen_headers:
                 continue
             seen_headers.add(hdr_id)
-            parts.extend(_extract_docx_blocks(hdr._element))
+            hdr_blocks = _extract_docx_blocks(hdr._element)
+            hdr_key = tuple(hdr_blocks)
+            if hdr_blocks and hdr_key not in seen_header_texts:
+                seen_header_texts.add(hdr_key)
+                parts.extend(hdr_blocks)
 
         parts.extend(_extract_docx_blocks(doc.element.body))
         return "\n".join(parts)

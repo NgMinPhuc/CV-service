@@ -87,11 +87,13 @@ _COMPETENCE_BEFORE_RE = re.compile(
     r"biết(?:\s+dùng|\s+sử\s+dụng)?|thành\s+thạo|sử\s+dụng|nắm\s+vững)\s+(?:[\w/+.#-]+\s+){0,2}$"
 )
 _TIGHT_TECH_ADJACENT_RE = re.compile(
-    r"(?i)(?:^|\b)(?:developer|engineer|programming|language|framework|library|"
+    r"(?i)(?:^|\b)(?:developer|engineer|programming|languages?|framework|library|"
     r"backend|frontend|components?|microservices?|etl|ios|android|dashboard|stack|skills?|"
     r"cloud|vpc|vpcs|compute|storage|infrastructure|private|tcp|udp|dns|vpn|firewall|routing|"
-    r"giao\s+diện|lập\s+trình)\b"
+    r"giao\s+diện|lập\s+trình|ngôn\s+ngữ)\b"
 )
+_SPACED_SINGLE_LETTER_BEFORE_RE = re.compile(r"(?:^|\s)[^\W\d_]\s+$", re.UNICODE)
+_SPACED_SINGLE_LETTER_AFTER_RE = re.compile(r"^\s+[^\W\d_](?:\s|$)", re.UNICODE)
 _SENTENCE_START_SKILL_RE = re.compile(r"(?:^|[\n.!?:•*▪◦–—|(/])\s*$")
 _BULLET_STRIP_RE = re.compile(r"^[\s\-*•▪◦–—]+|[\s:;,.]+$")
 
@@ -293,15 +295,23 @@ def _build_term_pattern(term: str) -> re.Pattern[str]:
 
 def _is_prose_false_positive(skill_id: str, text: str, match: re.Match[str]) -> bool:
     """Return True when a match is a clear ordinary-English prose use of a skill name."""
+    token = match.group(0)
+    before = text[: match.start()]
+    after = text[match.end() :]
+    # Any single letter surrounded by other single letters is letter-spaced text, not a skill (C8).
+    if (
+        len(token) == 1
+        and token.isalpha()
+        and _SPACED_SINGLE_LETTER_BEFORE_RE.search(before)
+        and _SPACED_SINGLE_LETTER_AFTER_RE.match(after)
+    ):
+        return True
+
     rule = _PROSE_REJECT_RULES.get(skill_id)
     if rule is None:
         return False
-    token = match.group(0)
     if token.lower() != rule.term:
         return False
-
-    before = text[: match.start()]
-    after = text[match.end() :]
     if (
         rule.reject_lowercase_non_list
         and token.islower()
@@ -427,8 +437,6 @@ class SkillTaxonomy:
         normalized_text: str,
     ) -> list[re.Match[str]]:
         ambiguous_terms = _AMBIGUOUS_SURFACE_TERMS.get(skill_id)
-        if skill_id not in _PROSE_REJECT_RULES and ambiguous_terms is None:
-            return list(pattern.finditer(normalized_text))
         valid: list[re.Match[str]] = []
         for m in pattern.finditer(normalized_text):
             if _is_prose_false_positive(skill_id, normalized_text, m):
@@ -449,7 +457,11 @@ class SkillTaxonomy:
         normalized = unicodedata.normalize("NFC", text)
         found: list[str] = []
         for skill_id, pattern in self._compiled:
-            if skill_id not in _PROSE_REJECT_RULES and skill_id not in _AMBIGUOUS_SURFACE_TERMS:
+            if (
+                skill_id not in _PROSE_REJECT_RULES
+                and skill_id not in _AMBIGUOUS_SURFACE_TERMS
+                and skill_id != "c"
+            ):
                 if pattern.search(normalized):
                     found.append(skill_id)
             elif self._valid_matches(skill_id, pattern, normalized):
