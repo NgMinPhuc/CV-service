@@ -128,13 +128,13 @@ async def test_full_profile_ownership_evidence_delete_and_purge(
     assert "python" not in profile.gap_skill_ids
     assert len(profile.cv_passages) == 1
 
-    # Ownership isolation: user B cannot access user A's CV/JD
-    with pytest.raises(PermissionDeniedError):
+    # Ownership isolation: user B cannot access user A's CV/JD (indistinguishable from not found)
+    with pytest.raises(NotFoundError, match=f"CV not found: {cv.cv_id}"):
         await profile_uc.execute(auth=user_b_auth, cv_id=cv.cv_id, jd_id=jd.jd_id)
 
     # ADMIN is not a data-access role: it cannot read another user's profile
     admin_auth = AuthContext(user_id="adm", roles=frozenset({Role.ADMIN}), raw_token="t")
-    with pytest.raises(PermissionDeniedError):
+    with pytest.raises(NotFoundError, match=f"CV not found: {cv.cv_id}"):
         await profile_uc.execute(auth=admin_auth, cv_id=cv.cv_id, jd_id=jd.jd_id)
 
     # SERVICE role (Interview-service) CAN fetch profile & push evidence
@@ -365,4 +365,100 @@ def test_decode_page_token_rejects_invalid_uuid() -> None:
     bad_token = encode_page_token(datetime.now(UTC), "not-a-valid-uuid")
     with pytest.raises(InvalidInputError, match="Invalid page_token"):
         decode_page_token(bad_token)
+
+
+async def test_not_owned_cv_or_jd_matches_unknown_not_found(
+    memory_store: InMemoryStore,
+    taxonomy: SkillTaxonomy,
+    user_a_auth: AuthContext,
+    user_b_auth: AuthContext,
+) -> None:
+    import grpc
+
+    from cv_service.api.grpc.servicer import _map_domain_error
+    from cv_service.application.suggest import SuggestImprovementsUseCase
+    from cv_service.infrastructure.ai_client.fake import FakeKnowledgeClient
+    from cv_service.infrastructure.bedrock.fake import FakeGuardClient, FakeLLMClient
+
+    embedder = FakeEmbedder(dimension=8)
+    upload_uc = UploadCvUseCase(cv_repo=memory_store, embedder=embedder, taxonomy=taxonomy)
+    create_jd_uc = CreateJdUseCase(jd_repo=memory_store, taxonomy=taxonomy)
+    profile_uc = GetProfileUseCase(
+        cv_repo=memory_store, jd_repo=memory_store, profile_repo=memory_store
+    )
+    suggest_uc = SuggestImprovementsUseCase(
+        cv_repo=memory_store,
+        jd_repo=memory_store,
+        evidence_repo=memory_store,
+        suggestion_repo=memory_store,
+        llm_client=FakeLLMClient(),
+        guard_client=FakeGuardClient(),
+        knowledge_client=FakeKnowledgeClient(),
+        taxonomy=taxonomy,
+    )
+
+    cv_a = await upload_uc.execute(
+        auth=user_a_auth,
+        file_format=CvFileFormat.TEXT,
+        file_content=b"",
+        raw_text="Python developer with PostgreSQL experience.",
+        label="a.txt",
+    )
+    jd_a = await create_jd_uc.execute(
+        auth=user_a_auth,
+        title="Backend",
+        raw_text="Need Python and Redis.",
+        target_level=SkillLevel.SENIOR,
+    )
+    cv_b = await upload_uc.execute(
+        auth=user_b_auth,
+        file_format=CvFileFormat.TEXT,
+        file_content=b"",
+        raw_text="Go developer.",
+        label="b.txt",
+    )
+
+    # GetProfile: not-owned CV vs unknown CV
+    with pytest.raises(NotFoundError) as owned_cv_err:
+        await profile_uc.execute(auth=user_b_auth, cv_id=cv_a.cv_id, jd_id=jd_a.jd_id)
+    with pytest.raises(NotFoundError) as unknown_cv_err:
+        await profile_uc.execute(auth=user_b_auth, cv_id="unknown-cv", jd_id=jd_a.jd_id)
+    assert _map_domain_error(owned_cv_err.value) == grpc.StatusCode.NOT_FOUND
+    assert _map_domain_error(unknown_cv_err.value) == grpc.StatusCode.NOT_FOUND
+    assert str(owned_cv_err.value) == f"CV not found: {cv_a.cv_id}"
+    assert str(unknown_cv_err.value) == "CV not found: unknown-cv"
+
+    # GetProfile: own CV + not-owned JD vs unknown JD
+    with pytest.raises(NotFoundError) as owned_jd_err:
+        await profile_uc.execute(auth=user_b_auth, cv_id=cv_b.cv_id, jd_id=jd_a.jd_id)
+    with pytest.raises(NotFoundError) as unknown_jd_err:
+        await profile_uc.execute(auth=user_b_auth, cv_id=cv_b.cv_id, jd_id="unknown-jd")
+    assert _map_domain_error(owned_jd_err.value) == grpc.StatusCode.NOT_FOUND
+    assert _map_domain_error(unknown_jd_err.value) == grpc.StatusCode.NOT_FOUND
+    assert str(owned_jd_err.value) == f"JD not found: {jd_a.jd_id}"
+    assert str(unknown_jd_err.value) == "JD not found: unknown-jd"
+
+    # SuggestImprovements: not-owned CV vs unknown CV
+    with pytest.raises(NotFoundError) as sug_owned_cv_err:
+        async for _ in suggest_uc.execute(auth=user_b_auth, cv_id=cv_a.cv_id, jd_id=jd_a.jd_id):
+            pass
+    with pytest.raises(NotFoundError) as sug_unknown_cv_err:
+        async for _ in suggest_uc.execute(auth=user_b_auth, cv_id="unknown-cv", jd_id=jd_a.jd_id):
+            pass
+    assert _map_domain_error(sug_owned_cv_err.value) == grpc.StatusCode.NOT_FOUND
+    assert _map_domain_error(sug_unknown_cv_err.value) == grpc.StatusCode.NOT_FOUND
+    assert str(sug_owned_cv_err.value) == f"CV not found: {cv_a.cv_id}"
+    assert str(sug_unknown_cv_err.value) == "CV not found: unknown-cv"
+
+    # SuggestImprovements: own CV + not-owned JD vs unknown JD
+    with pytest.raises(NotFoundError) as sug_owned_jd_err:
+        async for _ in suggest_uc.execute(auth=user_b_auth, cv_id=cv_b.cv_id, jd_id=jd_a.jd_id):
+            pass
+    with pytest.raises(NotFoundError) as sug_unknown_jd_err:
+        async for _ in suggest_uc.execute(auth=user_b_auth, cv_id=cv_b.cv_id, jd_id="unknown-jd"):
+            pass
+    assert _map_domain_error(sug_owned_jd_err.value) == grpc.StatusCode.NOT_FOUND
+    assert _map_domain_error(sug_unknown_jd_err.value) == grpc.StatusCode.NOT_FOUND
+    assert str(sug_owned_jd_err.value) == f"JD not found: {jd_a.jd_id}"
+    assert str(sug_unknown_jd_err.value) == "JD not found: unknown-jd"
 
