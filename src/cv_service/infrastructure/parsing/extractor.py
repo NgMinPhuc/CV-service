@@ -334,6 +334,30 @@ def extract_cv_text(
     return normalized
 
 
+_URL_LIKE_RE = re.compile(r"(?i)(?:https?://|www\.|[a-z0-9._%+-]+@[a-z0-9.-]+)")
+
+
+def _looks_glued_pdf_page(text: str) -> bool:
+    """Return True when a PDF page's default extraction appears to have lost word spaces."""
+    words = [w for w in text.split() if not _URL_LIKE_RE.search(w)]
+    if len(words) < 5:
+        return False
+    avg_len = sum(len(w) for w in words) / len(words)
+    if avg_len >= 12.0:
+        return True
+    long_words = sum(1 for w in words if len(w) >= 25)
+    return long_words >= 3 and (long_words / len(words)) >= 0.05
+
+
+def _extract_pdf_page(page: Any) -> str:
+    text = page.extract_text() or ""
+    if _looks_glued_pdf_page(text):
+        alt = page.extract_text(space_width=200.0) or ""
+        if alt and len(alt.split()) > len(text.split()):
+            return alt
+    return text
+
+
 def _extract_pdf(data: bytes) -> str:
     try:
         reader = PdfReader(io.BytesIO(data))
@@ -346,7 +370,7 @@ def _extract_pdf(data: bytes) -> str:
                 ) from exc
             if not decrypted:
                 raise InvalidInputError("PDF document is password-protected and cannot be parsed")
-        pages = [page.extract_text() or "" for page in reader.pages]
+        pages = [_extract_pdf_page(page) for page in reader.pages]
         return "\n".join(pages)
     except InvalidInputError:
         raise
@@ -564,7 +588,16 @@ def _extract_docx(data: bytes) -> str:
                 parts.extend(hdr_blocks)
 
         parts.extend(_extract_docx_blocks(doc.element.body))
-        return "\n".join(parts)
+        # Drop exact consecutive duplicate lines (e.g. repeated table/textbox rows)
+        deduped: list[str] = []
+        prev_key: str | None = None
+        for line in parts:
+            key = " ".join(line.split())
+            if key and key == prev_key:
+                continue
+            deduped.append(line)
+            prev_key = key if key else None
+        return "\n".join(deduped)
     except InvalidInputError:
         raise
     except Exception as exc:

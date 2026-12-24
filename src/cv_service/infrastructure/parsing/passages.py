@@ -196,6 +196,33 @@ def _extract_header_body(header_text: str, *, extra_names: list[str]) -> str:
     return body if len(body) >= 80 else ""
 
 
+_ENTRY_SUBFIELD_RE = re.compile(
+    r"(?i)^(?:tech(?:\s+stack)?|stack|tools?|technologies|skills?|team\s+size|link|url|github|demo|responsibilities)\s*:"
+)
+
+
+_MIN_UNWRAPPED_PARAGRAPH_CHARS = 130
+# A line ending like this goes on in the next one ("Tech stack: React, Redux,").
+_LINE_CONTINUES_RE = re.compile(r"(?i)(?:[,;:&/+(–—-]|\b(?:and|or|with|of|the|và|với))\s*$")
+
+
+def _dedup_passage_lines(text: str) -> str:
+    """Drop exact duplicate non-empty lines within a single passage, preserving order."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for line in text.splitlines():
+        key = " ".join(line.split())
+        if not key:
+            if out and out[-1] != "":
+                out.append("")
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(line)
+    return "\n".join(out).strip()
+
+
 def _segment_entries(section_body: str) -> list[str]:
     """Split an Experience or Projects section into entries, merging bullets with their header."""
     raw_lines = section_body.splitlines()
@@ -240,15 +267,29 @@ def _segment_entries(section_body: str) -> list[str]:
 
         # A second header-like line or new project title right after an unbulleted entry splits it
         if not is_bullet and not seen_bullet and len(current) >= 2:
+            prev_is_body = (
+                bool(_SENTENCE_END_RE.search(current[-1]))
+                # PDF lines wrap well below this length, so only a whole paragraph is longer.
+                or len(current[-1]) >= _MIN_UNWRAPPED_PARAGRAPH_CHARS
+                or (
+                    bool(_ENTRY_SUBFIELD_RE.match(current[-1]))
+                    and not _LINE_CONTINUES_RE.search(current[-1])
+                )
+            )
+            line_is_short_title = (
+                (
+                    (len(line) <= 60 and len(line.split()) <= 8)
+                    # "Rust driver · C · STM32 · embedded": a title that lists its stack
+                    or (len(line) <= 100 and bool(re.search(r"\s[·|•]\s", line)))
+                )
+                and not _SENTENCE_END_RE.search(line)
+                and not line[0].islower()
+                and not _ENTRY_SUBFIELD_RE.match(line)
+            )
             is_new_unbulleted_entry = (
                 bool(_DATE_OR_ROLE_HEADER_RE.search(line))
                 or bool(re.match(r"(?i)^(?:project|dự\s+án|role|company|organization)\s*:", line))
-                or (
-                    bool(_SENTENCE_END_RE.search(current[-1]))
-                    and len(line) <= 80
-                    and not _SENTENCE_END_RE.search(line)
-                    and not line[0].islower()
-                )
+                or (prev_is_body and line_is_short_title)
             )
             if is_new_unbulleted_entry:
                 entries.append((current, seen_bullet))
@@ -356,7 +397,9 @@ def extract_passages(
             chunks = [body]
 
         for chunk in chunks:
-            redacted = _strip_page_footers(redact_pii(chunk, extra_names=extra_names))
+            redacted = _dedup_passage_lines(
+                _strip_page_footers(redact_pii(chunk, extra_names=extra_names))
+            )
             if passage_type == CvPassageType.SUMMARY:
                 redacted = _strip_contact_placeholder_lines(redacted)
             for part in _split_long_text(redacted):

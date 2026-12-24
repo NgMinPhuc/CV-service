@@ -260,8 +260,8 @@ _ELIMINATION_RE = re.compile(
     r"abolish(?:ed|ing)?|loại\s+bỏ|xóa\s+bỏ)\b"
 )
 _ONGOING_MARKER_RE = re.compile(
-    r"(?i)\b(?:present|current(?:ly)?|ongoing|in\s+progress|under\s+development|"
-    r"working\s+on|hiện\s+tại|đến\s+nay|đang)\b"
+    r"(?i)(?:\b(?:present|current(?:ly)?|ongoing|in\s+progress|under\s+development|"
+    r"working\s+on|hiện\s+tại|đến\s+nay|đang)\b|[-–—]\s*nay\b)"
 )
 _ONGOING_LEAD_VERB_RE = re.compile(
     r"(?im)^\s*(?:[-•*]\s+)?(?:building|developing|maintaining|managing|leading|designing|"
@@ -482,9 +482,15 @@ def _ongoing_vs_finished_flipped(original: str, suggested: str) -> str | None:
     sugg_nfc = unicodedata.normalize("NFC", suggested)
     orig_lead_ing = bool(_ONGOING_LEAD_VERB_RE.search(orig_nfc))
     sugg_lead_ing = bool(_ONGOING_LEAD_VERB_RE.search(sugg_nfc))
+    orig_lead_finished = bool(_FINISHED_LEAD_VERB_RE.search(orig_nfc))
+    sugg_lead_finished = bool(_FINISHED_LEAD_VERB_RE.search(sugg_nfc))
     orig_ongoing = bool(_ONGOING_MARKER_RE.search(orig_nfc)) or orig_lead_ing
     sugg_ongoing = bool(_ONGOING_MARKER_RE.search(sugg_nfc)) or sugg_lead_ing
     if orig_ongoing and not sugg_ongoing:
+        return "ongoing_turned_finished"
+    # Even when the job header keeps "– Present"/"hiện tại"/"nay", turning gerund-led
+    # bullets (Developing/Designing/Building) into past-tense bullets flips ongoing work.
+    if orig_lead_ing and not orig_lead_finished and sugg_lead_finished:
         return "ongoing_turned_finished"
     if sugg_ongoing and not orig_ongoing:
         return "finished_turned_ongoing"
