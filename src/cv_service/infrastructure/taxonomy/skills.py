@@ -482,7 +482,9 @@ class SkillTaxonomy:
     def resolve_topic(self, text: str) -> list[str]:
         """Return skills for a short typed topic that `extract_skill_ids` did not recognise.
 
-        Tries subject names first, then a single typo that points to exactly one skill.
+        Tries subject names first, then ambiguous surface terms (without requiring
+        technical company, while still honouring prose-reject rules and uppercase
+        single-letter terms), then a single typo that points to exactly one skill.
         """
         folded = " ".join(_fold(text).split())
         if not folded or len(folded) > _MAX_TOPIC_CHARS:
@@ -492,6 +494,20 @@ class SkillTaxonomy:
             for phrase, skill_id in _TOPIC_PHRASES.items()
             if skill_id in self._entries and re.search(rf"\b{re.escape(phrase)}\b", folded)
         ]
+        if found:
+            return list(dict.fromkeys(found))
+        normalized = unicodedata.normalize("NFC", text)
+        for skill_id, pattern in self._compiled:
+            if skill_id not in _AMBIGUOUS_SURFACE_TERMS:
+                continue
+            for match in pattern.finditer(normalized):
+                token = match.group(0)
+                if len(token) == 1 and not token.isupper():
+                    continue
+                if _is_prose_false_positive(skill_id, normalized, match):
+                    continue
+                found.append(skill_id)
+                break
         if found:
             return list(dict.fromkeys(found))
         for word in re.findall(r"[a-z][a-z0-9.+#-]*", folded):
