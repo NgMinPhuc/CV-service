@@ -51,6 +51,11 @@ class CvServiceStub(object):
                 request_serializer=cv_dot_cv__service__pb2.SuggestImprovementsRequest.SerializeToString,
                 response_deserializer=cv_dot_cv__service__pb2.SuggestImprovementsResponse.FromString,
                 _registered_method=True)
+        self.ListSuggestions = channel.unary_unary(
+                '/cv.CvService/ListSuggestions',
+                request_serializer=cv_dot_cv__service__pb2.ListSuggestionsRequest.SerializeToString,
+                response_deserializer=cv_dot_cv__service__pb2.ListSuggestionsResponse.FromString,
+                _registered_method=True)
         self.DeleteCv = channel.unary_unary(
                 '/cv.CvService/DeleteCv',
                 request_serializer=cv_dot_cv__service__pb2.DeleteCvRequest.SerializeToString,
@@ -119,6 +124,14 @@ class CvServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def ListSuggestions(self, request, context):
+        """ListSuggestions returns the suggestions of the last finished SuggestImprovements run
+        for a CV and JD. It reads stored results and never calls an LLM.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def DeleteCv(self, request, context):
         """DeleteCv permanently deletes a user's CV and its derived passages and suggestions (NFR5).
         """
@@ -170,6 +183,11 @@ def add_CvServiceServicer_to_server(servicer, server):
                     servicer.SuggestImprovements,
                     request_deserializer=cv_dot_cv__service__pb2.SuggestImprovementsRequest.FromString,
                     response_serializer=cv_dot_cv__service__pb2.SuggestImprovementsResponse.SerializeToString,
+            ),
+            'ListSuggestions': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListSuggestions,
+                    request_deserializer=cv_dot_cv__service__pb2.ListSuggestionsRequest.FromString,
+                    response_serializer=cv_dot_cv__service__pb2.ListSuggestionsResponse.SerializeToString,
             ),
             'DeleteCv': grpc.unary_unary_rpc_method_handler(
                     servicer.DeleteCv,
@@ -373,6 +391,33 @@ class CvService(object):
             '/cv.CvService/SuggestImprovements',
             cv_dot_cv__service__pb2.SuggestImprovementsRequest.SerializeToString,
             cv_dot_cv__service__pb2.SuggestImprovementsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ListSuggestions(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/cv.CvService/ListSuggestions',
+            cv_dot_cv__service__pb2.ListSuggestionsRequest.SerializeToString,
+            cv_dot_cv__service__pb2.ListSuggestionsResponse.FromString,
             options,
             channel_credentials,
             insecure,

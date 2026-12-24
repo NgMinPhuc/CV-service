@@ -68,6 +68,30 @@ def _estimate_g2_cost_usd(items: list[RoleGuardItem]) -> float:
     return (total_units / 1000.0) * _G2_PRICE_PER_1K_TEXT_UNITS_USD
 
 
+async def _load_owned_cv_and_jd(
+    cv_repo: CvRepository,
+    jd_repo: JdRepository,
+    *,
+    auth: AuthContext,
+    cv_id: str,
+    jd_id: str,
+) -> tuple[CvRecord, JdRecord]:
+    if not cv_id.strip() or not jd_id.strip():
+        raise InvalidInputError("cv_id and jd_id are required")
+
+    cv = await cv_repo.get_cv(cv_id.strip())
+    if cv is None or (not auth.is_service and cv.user_id != auth.user_id):
+        if cv is not None:
+            logger.info("cv_ownership_denied", extra={"cv_id": cv.cv_id})
+        raise NotFoundError(f"CV not found: {cv_id}")
+    jd = await jd_repo.get_jd(jd_id.strip())
+    if jd is None or (not auth.is_service and jd.user_id != auth.user_id):
+        if jd is not None:
+            logger.info("jd_ownership_denied", extra={"jd_id": jd.jd_id})
+        raise NotFoundError(f"JD not found: {jd_id}")
+    return cv, jd
+
+
 class SuggestImprovementsUseCase:
     """Streams grounded CV suggestions with strictly <=1 L4 call and <=1 G2 call per request."""
 
@@ -111,19 +135,9 @@ class SuggestImprovementsUseCase:
         jd_id: str,
         session_id: str = "",
     ) -> AsyncIterator[SuggestionStreamEvent]:
-        if not cv_id.strip() or not jd_id.strip():
-            raise InvalidInputError("cv_id and jd_id are required")
-
-        cv = await self._cv_repo.get_cv(cv_id.strip())
-        if cv is None or (not auth.is_service and cv.user_id != auth.user_id):
-            if cv is not None:
-                logger.info("cv_ownership_denied", extra={"cv_id": cv.cv_id})
-            raise NotFoundError(f"CV not found: {cv_id}")
-        jd = await self._jd_repo.get_jd(jd_id.strip())
-        if jd is None or (not auth.is_service and jd.user_id != auth.user_id):
-            if jd is not None:
-                logger.info("jd_ownership_denied", extra={"jd_id": jd.jd_id})
-            raise NotFoundError(f"JD not found: {jd_id}")
+        cv, jd = await _load_owned_cv_and_jd(
+            self._cv_repo, self._jd_repo, auth=auth, cv_id=cv_id, jd_id=jd_id
+        )
 
         lock_key = (cv.user_id, cv.cv_id, jd.jd_id)
         if lock_key in self._in_flight:
@@ -621,3 +635,24 @@ def _select_best_passage(
             if p.passage_type == preferred_type:
                 return p
     return rewritable[0]
+
+
+class ListSuggestionsUseCase:
+    """Returns the suggestions already saved for a CV and JD; never calls a model."""
+
+    def __init__(
+        self,
+        *,
+        cv_repo: CvRepository,
+        jd_repo: JdRepository,
+        suggestion_repo: SuggestionRepository,
+    ) -> None:
+        self._cv_repo = cv_repo
+        self._jd_repo = jd_repo
+        self._suggestion_repo = suggestion_repo
+
+    async def execute(self, *, auth: AuthContext, cv_id: str, jd_id: str) -> list[CvSuggestion]:
+        cv, jd = await _load_owned_cv_and_jd(
+            self._cv_repo, self._jd_repo, auth=auth, cv_id=cv_id, jd_id=jd_id
+        )
+        return await self._suggestion_repo.list_latest_suggestions(cv_id=cv.cv_id, jd_id=jd.jd_id)

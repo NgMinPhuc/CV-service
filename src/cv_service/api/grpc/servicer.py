@@ -25,7 +25,7 @@ from cv_service.application.profile_use_cases import (
     PurgeUserUseCase,
     PushSessionEvidenceUseCase,
 )
-from cv_service.application.suggest import SuggestImprovementsUseCase
+from cv_service.application.suggest import ListSuggestionsUseCase, SuggestImprovementsUseCase
 from cv_service.domain.errors import (
     BudgetExceededError,
     CostCapExceededError,
@@ -230,7 +230,7 @@ def _reject_nul_in_message(message: Message, *, skip_fields: frozenset[str] = fr
 
 
 class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
-    """gRPC Servicer implementing all 9 CvService RPCs."""
+    """gRPC Servicer implementing all 10 CvService RPCs."""
 
     def __init__(
         self,
@@ -242,6 +242,7 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
         get_profile: GetProfileUseCase,
         push_evidence: PushSessionEvidenceUseCase,
         suggest_improvements: SuggestImprovementsUseCase,
+        list_suggestions: ListSuggestionsUseCase,
         delete_cv: DeleteCvUseCase,
         purge_user: PurgeUserUseCase,
         taxonomy: SkillTaxonomy,
@@ -253,6 +254,7 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
         self._get_profile = get_profile
         self._push_evidence = push_evidence
         self._suggest_improvements = suggest_improvements
+        self._list_suggestions = list_suggestions
         self._delete_cv = delete_cv
         self._purge_user = purge_user
         self._taxonomy = taxonomy
@@ -520,6 +522,29 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
             raise
         except Exception:
             logger.exception("rpc_unexpected_error", extra={"rpc": "SuggestImprovements"})
+            await context.abort(grpc.StatusCode.INTERNAL, "Internal server error")
+            raise
+
+    async def ListSuggestions(
+        self,
+        request: cv_service_pb2.ListSuggestionsRequest,
+        context: grpc.aio.ServicerContext,
+    ) -> cv_service_pb2.ListSuggestionsResponse:
+        try:
+            _reject_nul_in_message(request)
+            suggestions = await self._list_suggestions.execute(
+                auth=get_auth_context(), cv_id=request.cv_id, jd_id=request.jd_id
+            )
+            return cv_service_pb2.ListSuggestionsResponse(
+                suggestions=[_to_proto_suggestion(s) for s in suggestions]
+            )
+        except DomainError as exc:
+            await context.abort(_map_domain_error(exc), str(exc))
+            raise
+        except grpc.aio.AbortError:
+            raise
+        except Exception:
+            logger.exception("rpc_unexpected_error", extra={"rpc": "ListSuggestions"})
             await context.abort(grpc.StatusCode.INTERNAL, "Internal server error")
             raise
 

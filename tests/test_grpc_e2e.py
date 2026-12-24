@@ -21,7 +21,7 @@ from cv_service.application.profile_use_cases import (
     PurgeUserUseCase,
     PushSessionEvidenceUseCase,
 )
-from cv_service.application.suggest import SuggestImprovementsUseCase
+from cv_service.application.suggest import ListSuggestionsUseCase, SuggestImprovementsUseCase
 from cv_service.infrastructure.ai_client.fake import FakeEmbedder, FakeKnowledgeClient
 from cv_service.infrastructure.auth import JwtVerifier
 from cv_service.infrastructure.bedrock.fake import FakeGuardClient, FakeLLMClient
@@ -58,6 +58,9 @@ async def test_grpc_e2e_all_rpcs_auth_and_streaming(
             guard_client=FakeGuardClient(),
             knowledge_client=FakeKnowledgeClient(),
             taxonomy=taxonomy,
+        ),
+        list_suggestions=ListSuggestionsUseCase(
+            cv_repo=memory_store, jd_repo=memory_store, suggestion_repo=memory_store
         ),
         delete_cv=DeleteCvUseCase(memory_store),
         purge_user=PurgeUserUseCase(memory_store),
@@ -189,6 +192,15 @@ async def test_grpc_e2e_all_rpcs_auth_and_streaming(
             assert stream_events[-1].is_final is True
             assert len(stream_events) >= 4
 
+            # 7b) ListSuggestions returns the same run without another model call
+            listed = await stub.ListSuggestions(
+                cv_service_pb2.ListSuggestionsRequest(cv_id=up_resp.cv_id, jd_id=jd_resp.jd_id),
+                metadata=user_md,
+            )
+            assert list(listed.suggestions) == [
+                m.suggestion for m in stream_events if m.HasField("suggestion")
+            ]
+
             # 8) Candidate cannot call PurgeUser
             with pytest.raises(grpc.aio.AioRpcError) as perm_exc:
                 await stub.PurgeUser(
@@ -257,6 +269,9 @@ async def test_grpc_receive_limit_allows_max_file_size_and_app_rejects_limit_plu
             guard_client=FakeGuardClient(),
             knowledge_client=FakeKnowledgeClient(),
             taxonomy=taxonomy,
+        ),
+        list_suggestions=ListSuggestionsUseCase(
+            cv_repo=memory_store, jd_repo=memory_store, suggestion_repo=memory_store
         ),
         delete_cv=DeleteCvUseCase(memory_store),
         purge_user=PurgeUserUseCase(memory_store),

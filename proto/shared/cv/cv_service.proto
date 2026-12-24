@@ -35,6 +35,10 @@ service CvService {
   // verified by code and output guards against hallucination.
   rpc SuggestImprovements(SuggestImprovementsRequest) returns (stream SuggestImprovementsResponse);
 
+  // ListSuggestions returns the suggestions of the last finished SuggestImprovements run
+  // for a CV and JD. It reads stored results and never calls an LLM.
+  rpc ListSuggestions(ListSuggestionsRequest) returns (ListSuggestionsResponse);
+
   // DeleteCv permanently deletes a user's CV and its derived passages and suggestions (NFR5).
   rpc DeleteCv(DeleteCvRequest) returns (DeleteCvResponse);
 
@@ -185,6 +189,16 @@ message SuggestImprovementsResponse {
   SuggestionStage stage = 1;
   CvSuggestion suggestion = 2;
   bool is_final = 3;
+}
+
+message ListSuggestionsRequest {
+  string cv_id = 1;
+  string jd_id = 2;
+}
+
+message ListSuggestionsResponse {
+  // Empty when no run has finished for this CV and JD.
+  repeated CvSuggestion suggestions = 1;
 }
 
 message DeleteCvRequest {

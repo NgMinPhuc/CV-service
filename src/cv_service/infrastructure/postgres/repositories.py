@@ -39,6 +39,8 @@ from cv_service.domain.models import (
     NuggetLabel,
     PurgeResult,
     SkillLevel,
+    SuggestionGuardStatus,
+    SuggestionKind,
 )
 from cv_service.domain.ports import Encryptor
 
@@ -643,7 +645,7 @@ class PostgresStore:
         async with pool.connection() as conn, conn.transaction():
             await _lock_and_check_not_purged(conn, user_id)
             try:
-                for sug in suggestions:
+                for position, sug in enumerate(suggestions):
                     orig_enc = self._encryptor.encrypt_text(sug.original_text)
                     sugg_enc = self._encryptor.encrypt_text(sug.suggested_text)
                     study_json = [_chunk_to_dict(c) for c in sug.study_materials]
@@ -652,9 +654,11 @@ class PostgresStore:
                         INSERT INTO suggestions (
                             id, user_id, cv_id, jd_id, session_id, skill_id, kind, section,
                             original_text_enc, suggested_text_enc, rationale,
-                            evidence_quotes, study_materials, guard_status
+                            evidence_quotes, study_materials, guard_status, position
                         )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        VALUES (
+                            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                        )
                         """,
                         (
                             sug.suggestion_id,
@@ -671,6 +675,7 @@ class PostgresStore:
                             Jsonb(sug.evidence_quotes),
                             Jsonb(study_json),
                             sug.guard_status.value,
+                            position,
                         ),
                     )
             except psycopg_errors.ForeignKeyViolation as exc:
@@ -678,6 +683,40 @@ class PostgresStore:
                 if "jd_id" in constraint:
                     raise NotFoundError("JD not found") from exc
                 raise NotFoundError("CV not found") from exc
+
+    async def list_latest_suggestions(self, *, cv_id: str, jd_id: str) -> list[CvSuggestion]:
+        pool = self._require_pool()
+        async with pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                """
+                SELECT id, skill_id, kind, section, original_text_enc, suggested_text_enc,
+                       rationale, evidence_quotes, study_materials, guard_status
+                FROM suggestions
+                WHERE cv_id = %(cv)s AND jd_id = %(jd)s
+                  AND created_at = (
+                      SELECT MAX(created_at) FROM suggestions
+                      WHERE cv_id = %(cv)s AND jd_id = %(jd)s
+                  )
+                ORDER BY position ASC, id ASC
+                """,
+                {"cv": cv_id, "jd": jd_id},
+            )
+            rows = await cur.fetchall()
+        return [
+            CvSuggestion(
+                suggestion_id=str(r[0]),
+                skill_id=str(r[1]),
+                kind=SuggestionKind(str(r[2])),
+                section=CvPassageType(str(r[3])),
+                original_text=self._encryptor.decrypt_text(bytes(r[4])),
+                suggested_text=self._encryptor.decrypt_text(bytes(r[5])),
+                rationale=str(r[6]),
+                evidence_quotes=[str(q) for q in (r[7] or [])],
+                study_materials=[ChunkRef(**c) for c in (r[8] or [])],
+                guard_status=SuggestionGuardStatus(str(r[9])),
+            )
+            for r in rows
+        ]
 
     # ── UsageRepository ───────────────────────────────────────────────────────
 

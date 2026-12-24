@@ -245,6 +245,20 @@ class SuggestImprovementsResponse(_message.Message):
     is_final: bool
     def __init__(self, stage: _Optional[_Union[SuggestionStage, str]] = ..., suggestion: _Optional[_Union[CvSuggestion, _Mapping]] = ..., is_final: _Optional[bool] = ...) -> None: ...
 
+class ListSuggestionsRequest(_message.Message):
+    __slots__ = ("cv_id", "jd_id")
+    CV_ID_FIELD_NUMBER: _ClassVar[int]
+    JD_ID_FIELD_NUMBER: _ClassVar[int]
+    cv_id: str
+    jd_id: str
+    def __init__(self, cv_id: _Optional[str] = ..., jd_id: _Optional[str] = ...) -> None: ...
+
+class ListSuggestionsResponse(_message.Message):
+    __slots__ = ("suggestions",)
+    SUGGESTIONS_FIELD_NUMBER: _ClassVar[int]
+    suggestions: _containers.RepeatedCompositeFieldContainer[CvSuggestion]
+    def __init__(self, suggestions: _Optional[_Iterable[_Union[CvSuggestion, _Mapping]]] = ...) -> None: ...
+
 class DeleteCvRequest(_message.Message):
     __slots__ = ("cv_id",)
     CV_ID_FIELD_NUMBER: _ClassVar[int]
