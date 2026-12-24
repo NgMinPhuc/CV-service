@@ -95,6 +95,10 @@ class SuggestionRepository(Protocol):
         suggestions: list[CvSuggestion],
     ) -> None: ...
 
+    async def list_latest_suggestions(self, *, cv_id: str, jd_id: str) -> list[CvSuggestion]:
+        """Return the suggestions of the latest saved run, in the order they were produced."""
+        ...
+
 
 class UsageRepository(Protocol):
     """Env-level LLM usage ledger (NFR4 cost cap) with atomic reservations."""

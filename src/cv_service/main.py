@@ -19,7 +19,7 @@ from cv_service.application.profile_use_cases import (
     PurgeUserUseCase,
     PushSessionEvidenceUseCase,
 )
-from cv_service.application.suggest import SuggestImprovementsUseCase
+from cv_service.application.suggest import ListSuggestionsUseCase, SuggestImprovementsUseCase
 from cv_service.domain.ports import Embedder, GuardClient, KnowledgeClient, LLMClient
 from cv_service.infrastructure.ai_client.fake import FakeEmbedder, FakeKnowledgeClient
 from cv_service.infrastructure.ai_client.grpc_client import AiKnowledgeGrpcClient
@@ -120,6 +120,9 @@ async def serve(settings: Settings) -> None:
             daily_budget_usd=settings.llm_daily_budget_usd,
             daily_limit_per_user=settings.suggest_daily_limit_per_user,
             reserve_cost_usd=settings.llm_max_cost_usd,
+        ),
+        list_suggestions=ListSuggestionsUseCase(
+            cv_repo=store, jd_repo=store, suggestion_repo=store
         ),
         delete_cv=DeleteCvUseCase(store),
         purge_user=PurgeUserUseCase(store),

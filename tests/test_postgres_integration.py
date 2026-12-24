@@ -13,6 +13,7 @@ import pytest
 from cv_service.domain.errors import PreconditionFailedError
 from cv_service.domain.models import (
     CandidateProfile,
+    ChunkRef,
     CvFileFormat,
     CvPassage,
     CvPassageType,
@@ -187,6 +188,30 @@ async def test_postgres_migrations_and_full_repository_lifecycle() -> None:
                 )
             ],
         )
+
+        # A later run replaces what ListSuggestions returns and keeps its own order.
+        def _suggestion(skill_id: str) -> CvSuggestion:
+            return CvSuggestion(
+                suggestion_id=str(uuid.uuid4()),
+                skill_id=skill_id,
+                kind=SuggestionKind.STUDY_RECOMMENDATION,
+                section=CvPassageType.PROJECT,
+                original_text="Gốc: dùng Redis.",
+                suggested_text="",
+                rationale="Study first",
+                evidence_quotes=["quote"],
+                study_materials=[
+                    ChunkRef("c1", "d1", "Doc", "A > B", "text", ["redis"], "https://x", "MIT", "a")
+                ],
+                guard_status=SuggestionGuardStatus.PASSED,
+            )
+
+        second_run = [_suggestion(s) for s in ("redis", "kubernetes", "docker", "aws")]
+        await store.save_suggestions(
+            user_id=user_id, cv_id=cv_id, jd_id=jd_id, session_id="", suggestions=second_run
+        )
+        assert await store.list_latest_suggestions(cv_id=cv_id, jd_id=jd_id) == second_run
+        assert await store.list_latest_suggestions(cv_id=cv_id, jd_id=str(uuid.uuid4())) == []
 
         # 4) ListCvs & ListJds
         cvs, _, total_cvs = await store.list_cvs(user_id=user_id, page_size=10, page_token=None)
