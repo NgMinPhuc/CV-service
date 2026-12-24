@@ -10,11 +10,13 @@ from cv_service.application.code_guard import check_draft_code_guard, extract_nu
 from cv_service.application.cv_use_cases import UploadCvUseCase
 from cv_service.application.jd_use_cases import CreateJdUseCase
 from cv_service.application.profile_use_cases import PushSessionEvidenceUseCase
-from cv_service.application.suggest import SuggestImprovementsUseCase
+from cv_service.application.suggest import ListSuggestionsUseCase, SuggestImprovementsUseCase
 from cv_service.domain.errors import (
     BudgetExceededError,
     CostCapExceededError,
     ExternalServiceError,
+    InvalidInputError,
+    NotFoundError,
     PaidExternalServiceError,
 )
 from cv_service.domain.models import (
@@ -1243,3 +1245,42 @@ def test_s8_code_guard_blocks_inflation_reversals_and_unverified_tech(
             draft, allowed_skill_ids=set(taxonomy.extract_skill_ids(orig)), taxonomy=taxonomy
         )
         assert status is not None, f"Missed bad rewrite: {orig!r} -> {sugg!r}"
+
+
+async def test_list_suggestions_returns_latest_run_only_to_its_owner(
+    memory_store: InMemoryStore,
+    taxonomy: SkillTaxonomy,
+    user_a_auth: AuthContext,
+) -> None:
+    cv_id, jd_id = await _seed_cv_jd_evidence(memory_store, taxonomy, user_a_auth)
+    listing = ListSuggestionsUseCase(
+        cv_repo=memory_store, jd_repo=memory_store, suggestion_repo=memory_store
+    )
+    assert await listing.execute(auth=user_a_auth, cv_id=cv_id, jd_id=jd_id) == []
+
+    llm = FakeLLMClient()
+    uc = SuggestImprovementsUseCase(
+        cv_repo=memory_store,
+        jd_repo=memory_store,
+        evidence_repo=memory_store,
+        suggestion_repo=memory_store,
+        llm_client=llm,
+        guard_client=FakeGuardClient(),
+        knowledge_client=FakeKnowledgeClient(),
+        taxonomy=taxonomy,
+    )
+    runs = []
+    for _ in range(2):
+        events = [e async for e in uc.execute(auth=user_a_auth, cv_id=cv_id, jd_id=jd_id)]
+        runs.append([e.suggestion for e in events if e.suggestion is not None])
+    calls = llm.call_count
+
+    assert runs[1]
+    assert await listing.execute(auth=user_a_auth, cv_id=cv_id, jd_id=jd_id) == runs[1]
+    assert llm.call_count == calls
+
+    stranger = AuthContext(user_id="someone-else", roles=frozenset({Role.CANDIDATE}))
+    with pytest.raises(NotFoundError):
+        await listing.execute(auth=stranger, cv_id=cv_id, jd_id=jd_id)
+    with pytest.raises(InvalidInputError):
+        await listing.execute(auth=user_a_auth, cv_id=" ", jd_id=jd_id)

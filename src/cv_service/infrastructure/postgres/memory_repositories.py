@@ -38,6 +38,7 @@ class InMemoryStore:
         self._profiles: dict[tuple[str, str], CandidateProfile] = {}
         self._evidences: dict[tuple[str, str], tuple[str, str, list[NuggetEvidence]]] = {}
         self._suggestions: list[tuple[str, str, str, str, CvSuggestion]] = []
+        self._latest_run: dict[tuple[str, str], set[str]] = {}
         self._usage: dict[int, tuple[date, str, float, int]] = {}
         self._usage_seq = 0
         self._usage_lock = asyncio.Lock()
@@ -206,6 +207,16 @@ class InMemoryStore:
             raise NotFoundError("JD not found")
         for sug in suggestions:
             self._suggestions.append((user_id, cv_id, jd_id, session_id, sug))
+        if suggestions:
+            self._latest_run[(cv_id, jd_id)] = {s.suggestion_id for s in suggestions}
+
+    async def list_latest_suggestions(self, *, cv_id: str, jd_id: str) -> list[CvSuggestion]:
+        run = self._latest_run.get((cv_id, jd_id), set())
+        return [
+            sug
+            for _, s_cv, s_jd, _, sug in self._suggestions
+            if s_cv == cv_id and s_jd == jd_id and sug.suggestion_id in run
+        ]
 
     async def reserve(
         self,

@@ -1,6 +1,6 @@
 # CV-service
 
-Python 3.11 gRPC microservice (`cv.CvService`, `:8104`) for CV/JD parsing, skill extraction, candidate profiles, interview evidence storage, and grounded CV suggestions (`SuggestImprovements`).
+Python 3.11 gRPC microservice (`cv.CvService`, `:8104`) for CV/JD parsing, skill extraction, candidate profiles, interview evidence storage, and grounded CV suggestions (`SuggestImprovements` streams a new run, `ListSuggestions` returns the latest saved one).
 
 Docs: [docs overview](../docs/01-docs/README.md) · [ADR-0002](../docs/01-docs/4-adr/ADR-0002-four-microservices.md) · [LLM_CALLS.md](../docs/01-docs/3-ai/LLM_CALLS.md) · [RAG_DESIGN.md](../docs/01-docs/3-ai/RAG_DESIGN.md)
 
