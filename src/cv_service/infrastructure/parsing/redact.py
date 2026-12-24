@@ -42,8 +42,46 @@ _BARE_PERSONAL_DOMAIN_RE = re.compile(
     r"\b([A-Za-z0-9-]{2,40})\.(?:dev|io|me|(?:co|com|org|net|me|id)\.[a-z]{2})\b(?!/[A-Za-z])",
     re.IGNORECASE,
 )
+# Standalone personal domain alone on a line (including inside a section, with optional bullet).
+_STANDALONE_DOMAIN_LINE_RE = re.compile(
+    r"^(?P<prefix>(?:[-•*]\s+)?)"
+    r"(?P<domain>[A-Za-z0-9-]{2,40}(?:\.[A-Za-z0-9-]{1,40}){0,2}\."
+    r"(?:com|net|org|dev|io|me|co|vn|xyz|site|tech|app|page|info|pro|online|ai|gg|sh|cc|"
+    r"uk|de|fr|jp|kr|sg|au|ca|in|id)(?:\.[a-z]{2})?)"
+    r"(?:/[^\s,;)\]>]{0,120})?$",
+    re.IGNORECASE,
+)
+# Generic domain/path on a line that already contains a redacted email/phone/URL (contact line).
+_CONTACT_DOMAIN_PATH_RE = re.compile(
+    r"\b[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,3}\.[A-Za-z]{2,10}/[^\s,;)\]>]{1,120}",
+    re.IGNORECASE,
+)
 _TECH_BARE_DOMAINS = frozenset(
-    {"socket.io", "draw.io", "fly.io", "deno.dev", "web.dev", "next.js", "asp.net"}
+    {
+        "socket.io",
+        "draw.io",
+        "fly.io",
+        "deno.dev",
+        "web.dev",
+        "expo.dev",
+        "crates.io",
+        "spring.io",
+        "swagger.io",
+        "cypress.io",
+        "prisma.io",
+        "elastic.co",
+        "next.js",
+        "node.js",
+        "nuxt.js",
+        "vue.js",
+        "react.js",
+        "express.js",
+        "nest.js",
+        "three.js",
+        "chart.js",
+        "asp.net",
+        "vb.net",
+    }
 )
 
 # Candidate phone patterns (validated by _is_valid_phone to avoid false positives like years/ports).
@@ -76,7 +114,7 @@ _NON_PHONE_AFTER_RE = re.compile(
 _YEAR_SEQ_RE = re.compile(r"^(?:19|20)\d{2}[\s.\-–—]+(?:19|20)\d{2}")
 
 _LABELED_LINE_RE = re.compile(
-    r"^\s*(?P<label>"
+    r"^\s*(?:-\s+)?(?P<label>"
     r"full\s+name|name|candidate\s+name|address|home\s+address|location|"
     r"date\s+of\s+birth|d\.o\.b\.?|dob|birth\s*date|born(?:\s+on)?|age|gender|sex|"
     r"nationality|marital\s+status|phone|mobile|tel|telephone|email|e-mail|"
@@ -90,7 +128,7 @@ _LABELED_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 _LABELED_NAME_EXTRACT_RE = re.compile(
-    r"(?im)^\s*(?:full\s+name|name|candidate\s+name|họ\s*(?:và\s*)?tên|"
+    r"(?im)^\s*(?:-\s+)?(?:full\s+name|name|candidate\s+name|họ\s*(?:và\s*)?tên|"
     r"氏名|名前|姓名|фио|ф\.и\.о\.?|имя|이름|성명)"
     r"(?:\s*[:：]\s*|\s+[-–—]\s+)(.{1,100}?)\s*$"
 )
@@ -285,7 +323,7 @@ _NAME_PARTICLES = frozenset(
 
 _NAME_WORD_RE = re.compile(
     r"^[A-Za-z\u00C0-\u024F\u1E00-\u1EFF\u0400-\u04FF]"
-    r"[A-Za-z\u00C0-\u024F\u1E00-\u1EFF\u0400-\u04FF'\-\.]{0,30}$"
+    r"[A-Za-z\u00C0-\u024F\u1E00-\u1EFF\u0400-\u04FF'’\-\.]{0,30}$"
 )
 _CJK_CHAR_RE = re.compile(r"[\u4E00-\u9FFF\u3040-\u309F\u30A0-\u30FF]")
 _HANGUL_CHAR_RE = re.compile(r"[\uAC00-\uD7AF]")
@@ -293,9 +331,14 @@ _CJK_NAME_RE = re.compile(
     r"^[\u4E00-\u9FFF\u3040-\u309F\u30A0-\u30FF]{1,4}"
     r"(?:\s+[\u4E00-\u9FFF\u3040-\u309F\u30A0-\u30FF]{1,4})?$"
 )
-_HANGUL_NAME_RE = re.compile(r"^[\uAC00-\uD7AF]{1,3}(?:\s+[\uAC00-\uD7AF]{1,3})?$")
+_HANGUL_NAME_RE = re.compile(r"^[\uAC00-\uD7AF]{1,3}(?:\s+[\uAC00-\uD7AF]{1,3}){0,2}$")
 _NON_LATIN_HEADINGS = frozenset(
     {
+        "氏名",
+        "名前",
+        "姓名",
+        "이름",
+        "성명",
         "履歴書",
         "職務経歴書",
         "職歴",
@@ -364,9 +407,19 @@ def _is_name_word(word: str, *, allow_particle: bool = False) -> bool:
         return True
     if word.isupper():
         return True
-    # Allow hyphenated or apostrophe Title-Case ("Mary-Jane", "O'Neil")
-    parts = re.split(r"[-']", word)
-    return all((not p) or (p[0].isupper() and not any(ch.isupper() for ch in p[1:])) for p in parts)
+    # Allow hyphenated or apostrophe Title-Case ("Mary-Jane", "O'Neil", "Zor'vath")
+    hyphen_parts = word.split("-")
+    for hp in hyphen_parts:
+        if not hp:
+            continue
+        apos_parts = re.split(r"['’]", hp)
+        first = apos_parts[0]
+        if not first or not first[0].isupper() or any(ch.isupper() for ch in first[1:]):
+            return False
+        for tail in apos_parts[1:]:
+            if tail and any(ch.isupper() for ch in tail[1:]):
+                return False
+    return True
 
 
 # Common Vietnamese family names (without diacritics), used to accept a name line that would
@@ -635,9 +688,27 @@ def _redact_phones(text: str) -> str:
 
 
 def _redact_bare_personal_domains(text: str) -> str:
-    """Redact bare personal domains (e.g. janedoe.dev) on contact-like lines only (M4)."""
+    """Redact bare personal domains on contact-like lines or alone on a line (M4, S3)."""
     out_lines: list[str] = []
     for line in text.splitlines():
+        stripped = line.strip()
+        standalone_m = _STANDALONE_DOMAIN_LINE_RE.fullmatch(stripped)
+        if standalone_m:
+            domain = standalone_m.group("domain").lower()
+            if domain not in _TECH_BARE_DOMAINS:
+                out_lines.append(f"{standalone_m.group('prefix')}[REDACTED_URL]")
+                continue
+
+        if "[REDACTED_EMAIL]" in line or "[REDACTED_PHONE]" in line or "[REDACTED_URL]" in line:
+
+            def _sub_contact_url(m: re.Match[str]) -> str:
+                host = m.group(0).split("/", 1)[0].lower()
+                if host in _TECH_BARE_DOMAINS:
+                    return m.group(0)
+                return "[REDACTED_URL]"
+
+            line = _CONTACT_DOMAIN_PATH_RE.sub(_sub_contact_url, line)
+
         words = line.split()
         is_contact_line = len(words) <= 5 or bool(
             re.search(r"(?i)\b(?:portfolio|website|site|blog|contact)\b|\|", line)
@@ -745,7 +816,8 @@ def _should_strip_labeled_pii(label_key: str, val: str, *, in_header: bool) -> b
     if label_key in _EXPLICIT_ADDRESS_LABELS or label_key in {"address", "location"}:
         if _STREET_ADDRESS_RE.search(v) or _VN_ADDRESS_RE.search(v):
             return True
-        if (in_header or label_key in _EXPLICIT_ADDRESS_LABELS) and len(v.split()) <= 12:
+        max_words = 25 if label_key in _EXPLICIT_ADDRESS_LABELS else 12
+        if (in_header or label_key in _EXPLICIT_ADDRESS_LABELS) and len(v.split()) <= max_words:
             # Avoid deleting prose sentences like "Location: built a geo-search engine"
             return not v[0].islower()
         return False
@@ -878,7 +950,7 @@ def redact_pii(text: str, *, extra_names: list[str] | None = None) -> str:
     # Strip known candidate names (case-insensitive, diacritic-stripped, and initial forms).
     for name in extra_names or []:
         for variant in _build_name_variants(name):
-            if _CJK_CHAR_RE.search(variant):
+            if _CJK_CHAR_RE.search(variant) or _HANGUL_CHAR_RE.search(variant):
                 result = re.sub(re.escape(variant), "[REDACTED_NAME]", result)
             else:
                 result = re.sub(

@@ -108,6 +108,11 @@ _BULLET_STRIP_RE = re.compile(r"^[\s\-*•▪◦–—]+|[\s:;,.]+$")
 
 # Reject clear ordinary-English prose uses of skill names while matching by default.
 _PROSE_REJECT_RULES: dict[str, _ProseRejectRule] = {
+    "scrum": _ProseRejectRule(
+        term="scrum",
+        before=re.compile(r"(?i)\brugby\W+(?:\w+\W+){0,3}$"),
+        after=re.compile(r"(?i)\W+(?:half\b|(?:\w+\W+){0,3}rugby\b)"),
+    ),
     "go": _ProseRejectRule(
         term="go",
         before=re.compile(r"(?i)\b(?:to|will|can|you|we|as\s+you|let['’]s|on\s+the|good\s+to)\s+$"),
@@ -329,11 +334,15 @@ def _build_term_pattern(term: str) -> re.Pattern[str]:
     return re.compile(f"{left}{escaped}{right}", re.IGNORECASE)
 
 
+_PROSE_WINDOW_CHARS = 200
+
+
 def _is_prose_false_positive(skill_id: str, text: str, match: re.Match[str]) -> bool:
     """Return True when a match is a clear ordinary-English prose use of a skill name."""
     token = match.group(0)
-    before = text[: match.start()]
-    after = text[match.end() :]
+    # A bounded window keeps long repetitive text linear; every rule only reads nearby words.
+    before = text[max(0, match.start() - _PROSE_WINDOW_CHARS) : match.start()]
+    after = text[match.end() : match.end() + _PROSE_WINDOW_CHARS]
     # Any single letter surrounded by other single letters is letter-spaced text, not a skill (C8).
     if (
         len(token) == 1
