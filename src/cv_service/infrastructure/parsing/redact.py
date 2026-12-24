@@ -332,6 +332,8 @@ _CJK_NAME_RE = re.compile(
     r"(?:\s+[\u4E00-\u9FFF\u3040-\u309F\u30A0-\u30FF]{1,4})?$"
 )
 _HANGUL_NAME_RE = re.compile(r"^[\uAC00-\uD7AF]{1,3}(?:\s+[\uAC00-\uD7AF]{1,3}){0,2}$")
+# After a name label a longer Korean name needs no other proof ("氏名 : 김조르바").
+_LABELED_HANGUL_NAME_RE = re.compile(r"^[\uAC00-\uD7AF]{2,5}$")
 _NON_LATIN_HEADINGS = frozenset(
     {
         "氏名",
@@ -530,6 +532,12 @@ def _name_candidate(line: str) -> str | None:
     return None
 
 
+def _labeled_name(value: str) -> str | None:
+    """Return the name written after an explicit name label, if the value looks like one."""
+    v = value.strip()
+    return v if _LABELED_HANGUL_NAME_RE.fullmatch(v) else _name_candidate(v)
+
+
 def _matches_email(name: str, email_users: list[str]) -> bool:
     """Return True if an e-mail address in the CV is built from this name."""
     words = [re.sub(r"[^a-z]", "", w) for w in _strip_diacritics(name).lower().split()]
@@ -558,7 +566,7 @@ def detect_header_name(text: str) -> str | None:
     lines = [ln.strip() for ln in unicodedata.normalize("NFC", text).splitlines() if ln.strip()]
     for line in lines:
         labeled = _LABELED_NAME_EXTRACT_RE.match(line)
-        if labeled and (candidate := _name_candidate(labeled.group(1))):
+        if labeled and (candidate := _labeled_name(labeled.group(1))):
             return candidate
 
     candidates: list[tuple[int, str]] = []
@@ -810,7 +818,7 @@ def _should_strip_labeled_pii(label_key: str, val: str, *, in_header: bool) -> b
         digit_count = sum(1 for c in v if c.isdigit())
         return digit_count >= 5 and bool(re.fullmatch(r"[A-Za-z0-9\- ]{6,18}", v))
     if label_key in _EXPLICIT_NAME_LABELS:
-        return _name_candidate(v) is not None
+        return _labeled_name(v) is not None
     if label_key == "name":
         return in_header and _name_candidate(v) is not None
     if label_key in _EXPLICIT_ADDRESS_LABELS or label_key in {"address", "location"}:
@@ -840,7 +848,7 @@ def _redact_labeled_pii_lines(text: str) -> str:
         if m:
             label_key = re.sub(r"\s+", " ", _strip_diacritics(m.group("label")).lower().strip())
             if _should_strip_labeled_pii(label_key, m.group("val"), in_header=in_header):
-                out_lines.append("")
+                # Dropped, not blanked: a blank line would split the CV entry around it.
                 continue
 
         # Address value before its label (e.g. "45 Le Loi, Da Nang - Address")

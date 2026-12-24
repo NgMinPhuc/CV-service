@@ -201,6 +201,7 @@ _ENTRY_SUBFIELD_RE = re.compile(
 )
 
 
+_MIN_PROJECT_SENTENCE_CHARS = 40
 _MIN_UNWRAPPED_PARAGRAPH_CHARS = 130
 # A line ending like this goes on in the next one ("Tech stack: React, Redux,").
 _LINE_CONTINUES_RE = re.compile(r"(?i)(?:[,;:&/+(–—-]|\b(?:and|or|with|of|the|và|với))\s*$")
@@ -221,6 +222,23 @@ def _dedup_passage_lines(text: str) -> str:
         seen.add(key)
         out.append(line)
     return "\n".join(out).strip()
+
+
+def _paragraph_projects(section_body: str) -> list[str]:
+    """Return one entry per line when a Projects section is only one-sentence paragraphs."""
+    lines = [ln.strip() for ln in section_body.splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return []
+    for line in lines:
+        if (
+            len(line) < _MIN_PROJECT_SENTENCE_CHARS
+            or not line[0].isupper()
+            or not line.endswith(".")
+            or _BULLET_RE.match(line)
+            or _ENTRY_SUBFIELD_RE.match(line)
+        ):
+            return []
+    return lines
 
 
 def _segment_entries(section_body: str) -> list[str]:
@@ -392,7 +410,13 @@ def extract_passages(
 
         passage_type = _SECTION_TO_PASSAGE_TYPE.get(section_key, CvPassageType.OTHER)
         if passage_type in {CvPassageType.EXPERIENCE, CvPassageType.PROJECT}:
-            chunks = _segment_entries(body)
+            # Redact while each line still stands alone: segmenting joins wrapped lines, and the
+            # rules for a contact line or a lone domain no longer match after that.
+            clean_body = redact_pii(body, extra_names=extra_names)
+            chunks = (
+                _paragraph_projects(clean_body) if passage_type == CvPassageType.PROJECT else []
+            )
+            chunks = chunks or _segment_entries(clean_body)
         else:
             chunks = [body]
 
