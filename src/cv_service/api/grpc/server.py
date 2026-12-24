@@ -12,6 +12,9 @@ from cv_service.api.grpc.servicer import CvServiceServicer
 from cv_service.infrastructure.auth import AuthServerInterceptor, JwtVerifier
 from cv_service.infrastructure.telemetry import OTelServerInterceptor
 
+DEFAULT_MAX_CV_FILE_BYTES = 5 * 1024 * 1024
+GRPC_RECEIVE_OVERHEAD_BYTES = 1 * 1024 * 1024
+
 
 def build_grpc_server(
     *,
@@ -19,13 +22,17 @@ def build_grpc_server(
     jwt_verifier: JwtVerifier,
     port: int,
     tracer: trace.Tracer | None = None,
+    max_file_bytes: int = DEFAULT_MAX_CV_FILE_BYTES,
 ) -> tuple[grpc.aio.Server, int]:
     """Create and configure the gRPC aio server, binding to [::]:port."""
     interceptors: list[grpc.aio.ServerInterceptor] = [
         OTelServerInterceptor(tracer=tracer),
         AuthServerInterceptor(verifier=jwt_verifier),
     ]
-    server = grpc.aio.server(interceptors=interceptors)
+    options = [
+        ("grpc.max_receive_message_length", max_file_bytes + GRPC_RECEIVE_OVERHEAD_BYTES),
+    ]
+    server = grpc.aio.server(interceptors=interceptors, options=options)
 
     cv_service_pb2_grpc.add_CvServiceServicer_to_server(servicer, server)  # type: ignore[no-untyped-call]
 

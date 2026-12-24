@@ -30,16 +30,28 @@ _SYSTEM_PROMPT = (
     "You are a careful technical CV editor. Improve only the wording of each CV passage, using "
     "only facts stated in its original_text and evidence_quotes. "
     "RULES: "
-    "1) Every claim must be directly supported by the source text: do not add outcomes, "
-    "benefits, purpose, scale, quality adjectives (scalable, robust, high-performance), "
-    "methods or responsibilities that are not written there. "
-    "2) Name only technologies, tools and technical concepts that appear in the source text, "
-    "and never any skill outside allowed_skill_ids. "
-    "3) Copy numbers and units exactly; add none. "
-    "4) Keep the stated level of involvement: 'helped the team migrate' may become 'assisted "
-    "in migrating', never 'migrated', 'led' or 'drove'. "
-    "5) Use strong plain verbs, fix grammar, remove filler, keep all facts. "
-    "6) Return one rewrite per item, with its skill_id and kind unchanged, via the "
+    "1) Write suggested_text in the exact same language as original_text, regardless of the job "
+    "description's language (if original_text is in Vietnamese, write suggested_text in "
+    "Vietnamese; if in English, write in English). "
+    "2) Every claim must be directly supported by the source text and keep the exact meaning: "
+    "do not overstate or strengthen claims ('reduce' or 'giảm' must never become 'eliminate'), "
+    "and do not add outcomes, benefits, purpose, scale, quality adjectives (scalable, robust, "
+    "high-performance), methods or responsibilities that are not written there. "
+    "3) Keep whole clauses, qualifiers, caveats (such as 'basic', 'not yet launched', 'in "
+    "progress', 'cơ bản', 'chưa', 'đang'), proper names (organisations, products, titles), "
+    "quoted titles, numbers, and versions; never drop a fact or alter published titles. "
+    "4) Name only technologies, tools and technical concepts that appear in the source text; "
+    "never add any skill outside allowed_skill_ids, and never delete a technology from "
+    "original_text only because it is not in allowed_skill_ids. "
+    "5) Copy numbers, versions, and units exactly; add none and drop none. "
+    "6) Keep the stated level of involvement: 'involved in' or 'helped the team migrate' may "
+    "become 'assisted in migrating', never 'migrated', 'developed', 'led' or 'drove'; "
+    "similarly keep Vietnamese qualifiers like 'tham gia', 'hỗ trợ', 'phụ'. "
+    "7) Use strong plain verbs, fix grammar, remove filler, keep all facts. "
+    "8) Write rationale in English for the end user in plain language and never mention internal "
+    "field names (such as allowed_skill_ids, skill_id, evidence_quotes, original_text, "
+    "suggested_text). "
+    "9) Return one rewrite per item, with its skill_id and kind unchanged, via the "
     "emit_cv_rewrites tool."
 )
 
@@ -106,8 +118,8 @@ class BedrockLLMClient:
         region_name: str,
         model_id: str,
         max_cost_usd: float = 0.25,
-        input_price_per_1k_usd: float = 0.0001,
-        output_price_per_1k_usd: float = 0.0005,
+        input_price_per_1k_usd: float = 0.001,
+        output_price_per_1k_usd: float = 0.005,
         boto_client: Any | None = None,
     ) -> None:
         self._region_name = region_name
@@ -180,10 +192,9 @@ class BedrockLLMClient:
         usage = response.get("usage", {})
         input_tokens = int(usage.get("inputTokens", 0))
         output_tokens = int(usage.get("outputTokens", 0))
-        cost_usd = (
-            (input_tokens / 1000.0) * self._input_price_per_1k_usd
-            + (output_tokens / 1000.0) * self._output_price_per_1k_usd
-        )
+        cost_usd = (input_tokens / 1000.0) * self._input_price_per_1k_usd + (
+            output_tokens / 1000.0
+        ) * self._output_price_per_1k_usd
         logger.info(
             "bedrock_l4_call_completed",
             extra={

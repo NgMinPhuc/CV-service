@@ -5,10 +5,13 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from typing import TypeVar
 
 import grpc
 from common import common_pb2
 from cv import cv_service_pb2, cv_service_pb2_grpc
+from google.protobuf.descriptor import FieldDescriptor
+from google.protobuf.message import Message
 from google.protobuf.timestamp_pb2 import Timestamp
 
 from cv_service.application.cv_use_cases import (
@@ -31,6 +34,7 @@ from cv_service.domain.errors import (
     InvalidInputError,
     NotFoundError,
     PermissionDeniedError,
+    PreconditionFailedError,
     UnauthenticatedError,
 )
 from cv_service.domain.models import (
@@ -186,11 +190,43 @@ def _map_domain_error(exc: DomainError) -> grpc.StatusCode:
         return grpc.StatusCode.PERMISSION_DENIED
     if isinstance(exc, UnauthenticatedError):
         return grpc.StatusCode.UNAUTHENTICATED
+    if isinstance(exc, PreconditionFailedError):
+        return grpc.StatusCode.FAILED_PRECONDITION
     if isinstance(exc, BudgetExceededError | CostCapExceededError):
         return grpc.StatusCode.RESOURCE_EXHAUSTED
     if isinstance(exc, ExternalServiceError):
         return grpc.StatusCode.UNAVAILABLE
     return grpc.StatusCode.INTERNAL
+
+
+_T = TypeVar("_T")
+
+
+def _parse_enum(mapping: dict[int, _T], value: int, field_name: str) -> _T:
+    parsed = mapping.get(value)
+    if parsed is None:
+        raise InvalidInputError(f"Invalid {field_name}: {value}")
+    return parsed
+
+
+def _reject_nul_in_message(message: Message, *, skip_fields: frozenset[str] = frozenset()) -> None:
+    """Reject NUL bytes in every incoming protobuf string field except skip_fields."""
+    for field, value in message.ListFields():
+        if field.name in skip_fields:
+            continue
+        if field.type == FieldDescriptor.TYPE_STRING:
+            if field.is_repeated:
+                for item in value:
+                    if "\x00" in item:
+                        raise InvalidInputError(f"{field.name} must not contain NUL characters")
+            elif "\x00" in value:
+                raise InvalidInputError(f"{field.name} must not contain NUL characters")
+        elif field.type == FieldDescriptor.TYPE_MESSAGE:
+            if field.is_repeated:
+                for item in value:
+                    _reject_nul_in_message(item)
+            else:
+                _reject_nul_in_message(value)
 
 
 class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
@@ -231,8 +267,9 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
         context: grpc.aio.ServicerContext,
     ) -> cv_service_pb2.UploadCvResponse:
         try:
+            _reject_nul_in_message(request, skip_fields=frozenset({"raw_text"}))
             auth = get_auth_context()
-            fmt = _FORMAT_FROM_PROTO.get(request.format, CvFileFormat.UNSPECIFIED)
+            fmt = _parse_enum(_FORMAT_FROM_PROTO, request.format, "format")
             record = await self._upload_cv.execute(
                 auth=auth,
                 file_format=fmt,
@@ -256,6 +293,12 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
         except DomainError as exc:
             await context.abort(_map_domain_error(exc), str(exc))
             raise
+        except grpc.aio.AbortError:
+            raise
+        except Exception:
+            logger.exception("rpc_unexpected_error", extra={"rpc": "UploadCv"})
+            await context.abort(grpc.StatusCode.INTERNAL, "Internal server error")
+            raise
 
     async def ListCvs(
         self,
@@ -263,6 +306,7 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
         context: grpc.aio.ServicerContext,
     ) -> cv_service_pb2.ListCvsResponse:
         try:
+            _reject_nul_in_message(request)
             auth = get_auth_context()
             items, next_token, total_size = await self._list_cvs.execute(
                 auth=auth,
@@ -288,6 +332,12 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
         except DomainError as exc:
             await context.abort(_map_domain_error(exc), str(exc))
             raise
+        except grpc.aio.AbortError:
+            raise
+        except Exception:
+            logger.exception("rpc_unexpected_error", extra={"rpc": "ListCvs"})
+            await context.abort(grpc.StatusCode.INTERNAL, "Internal server error")
+            raise
 
     async def CreateJd(
         self,
@@ -295,8 +345,9 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
         context: grpc.aio.ServicerContext,
     ) -> cv_service_pb2.CreateJdResponse:
         try:
+            _reject_nul_in_message(request, skip_fields=frozenset({"raw_text"}))
             auth = get_auth_context()
-            level = _LEVEL_FROM_PROTO.get(request.target_level, SkillLevel.UNSPECIFIED)
+            level = _parse_enum(_LEVEL_FROM_PROTO, request.target_level, "target_level")
             record = await self._create_jd.execute(
                 auth=auth,
                 title=request.title,
@@ -312,6 +363,12 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
         except DomainError as exc:
             await context.abort(_map_domain_error(exc), str(exc))
             raise
+        except grpc.aio.AbortError:
+            raise
+        except Exception:
+            logger.exception("rpc_unexpected_error", extra={"rpc": "CreateJd"})
+            await context.abort(grpc.StatusCode.INTERNAL, "Internal server error")
+            raise
 
     async def ListJds(
         self,
@@ -319,6 +376,7 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
         context: grpc.aio.ServicerContext,
     ) -> cv_service_pb2.ListJdsResponse:
         try:
+            _reject_nul_in_message(request)
             auth = get_auth_context()
             items, next_token, total_size = await self._list_jds.execute(
                 auth=auth,
@@ -344,6 +402,12 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
         except DomainError as exc:
             await context.abort(_map_domain_error(exc), str(exc))
             raise
+        except grpc.aio.AbortError:
+            raise
+        except Exception:
+            logger.exception("rpc_unexpected_error", extra={"rpc": "ListJds"})
+            await context.abort(grpc.StatusCode.INTERNAL, "Internal server error")
+            raise
 
     async def GetProfile(
         self,
@@ -351,6 +415,7 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
         context: grpc.aio.ServicerContext,
     ) -> cv_service_pb2.GetProfileResponse:
         try:
+            _reject_nul_in_message(request)
             auth = get_auth_context()
             profile = await self._get_profile.execute(
                 auth=auth,
@@ -379,6 +444,12 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
         except DomainError as exc:
             await context.abort(_map_domain_error(exc), str(exc))
             raise
+        except grpc.aio.AbortError:
+            raise
+        except Exception:
+            logger.exception("rpc_unexpected_error", extra={"rpc": "GetProfile"})
+            await context.abort(grpc.StatusCode.INTERNAL, "Internal server error")
+            raise
 
     async def PushSessionEvidence(
         self,
@@ -386,16 +457,15 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
         context: grpc.aio.ServicerContext,
     ) -> cv_service_pb2.PushSessionEvidenceResponse:
         try:
+            _reject_nul_in_message(request)
             auth = get_auth_context()
             evidences = [
                 NuggetEvidence(
                     skill_id=e.skill_id,
                     nugget_id=e.nugget_id,
                     nugget_text=e.nugget_text,
-                    importance=_IMPORTANCE_FROM_PROTO.get(
-                        e.importance, NuggetImportance.UNSPECIFIED
-                    ),
-                    label=_LABEL_FROM_PROTO.get(e.label, NuggetLabel.UNSPECIFIED),
+                    importance=_parse_enum(_IMPORTANCE_FROM_PROTO, e.importance, "importance"),
+                    label=_parse_enum(_LABEL_FROM_PROTO, e.label, "label"),
                     quote=e.quote,
                     card_id=e.card_id,
                     chunk_ids=list(e.chunk_ids),
@@ -413,6 +483,12 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
         except DomainError as exc:
             await context.abort(_map_domain_error(exc), str(exc))
             raise
+        except grpc.aio.AbortError:
+            raise
+        except Exception:
+            logger.exception("rpc_unexpected_error", extra={"rpc": "PushSessionEvidence"})
+            await context.abort(grpc.StatusCode.INTERNAL, "Internal server error")
+            raise
 
     async def SuggestImprovements(
         self,
@@ -420,6 +496,7 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
         context: grpc.aio.ServicerContext,
     ) -> AsyncIterator[cv_service_pb2.SuggestImprovementsResponse]:
         try:
+            _reject_nul_in_message(request)
             auth = get_auth_context()
             async for event in self._suggest_improvements.execute(
                 auth=auth,
@@ -439,6 +516,12 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
         except DomainError as exc:
             await context.abort(_map_domain_error(exc), str(exc))
             raise
+        except grpc.aio.AbortError:
+            raise
+        except Exception:
+            logger.exception("rpc_unexpected_error", extra={"rpc": "SuggestImprovements"})
+            await context.abort(grpc.StatusCode.INTERNAL, "Internal server error")
+            raise
 
     async def DeleteCv(
         self,
@@ -446,11 +529,18 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
         context: grpc.aio.ServicerContext,
     ) -> cv_service_pb2.DeleteCvResponse:
         try:
+            _reject_nul_in_message(request)
             auth = get_auth_context()
             deleted = await self._delete_cv.execute(auth=auth, cv_id=request.cv_id)
             return cv_service_pb2.DeleteCvResponse(deleted=deleted)
         except DomainError as exc:
             await context.abort(_map_domain_error(exc), str(exc))
+            raise
+        except grpc.aio.AbortError:
+            raise
+        except Exception:
+            logger.exception("rpc_unexpected_error", extra={"rpc": "DeleteCv"})
+            await context.abort(grpc.StatusCode.INTERNAL, "Internal server error")
             raise
 
     async def PurgeUser(
@@ -459,6 +549,7 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
         context: grpc.aio.ServicerContext,
     ) -> cv_service_pb2.PurgeUserResponse:
         try:
+            _reject_nul_in_message(request)
             auth = get_auth_context()
             result = await self._purge_user.execute(auth=auth, user_id=request.user_id)
             return cv_service_pb2.PurgeUserResponse(
@@ -468,4 +559,10 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
             )
         except DomainError as exc:
             await context.abort(_map_domain_error(exc), str(exc))
+            raise
+        except grpc.aio.AbortError:
+            raise
+        except Exception:
+            logger.exception("rpc_unexpected_error", extra={"rpc": "PurgeUser"})
+            await context.abort(grpc.StatusCode.INTERNAL, "Internal server error")
             raise

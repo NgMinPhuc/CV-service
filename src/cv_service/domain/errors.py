@@ -45,3 +45,7 @@ class CostCapExceededError(ExternalServiceError):
 
 class BudgetExceededError(DomainError):
     """Raised when the daily LLM budget or the per-user daily request limit is exhausted."""
+
+
+class PreconditionFailedError(DomainError):
+    """Raised when a precondition is not met (e.g. user purged, concurrent suggest in progress)."""

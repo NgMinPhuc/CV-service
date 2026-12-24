@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 from datetime import UTC, datetime
@@ -9,6 +10,7 @@ from datetime import UTC, datetime
 import psycopg
 import pytest
 
+from cv_service.domain.errors import PreconditionFailedError
 from cv_service.domain.models import (
     CandidateProfile,
     CvFileFormat,
@@ -85,19 +87,26 @@ async def test_postgres_migrations_and_full_repository_lifecycle() -> None:
             await psycopg.AsyncConnection.connect(TEST_DB_URL) as raw_conn,
             raw_conn.cursor() as cur,
         ):
-                await cur.execute(
-                    "SELECT extracted_text_enc, file_content_enc FROM cvs WHERE id = %s",
-                    (cv_id,),
-                )
-                row = await cur.fetchone()
-                assert row is not None
-                assert secret_phrase.encode("utf-8") not in bytes(row[0])
-                assert b"fake-secret-bytes" not in bytes(row[1])
+            await cur.execute(
+                """
+                SELECT extracted_text_enc, file_content_enc, sections_enc, sections_json
+                FROM cvs WHERE id = %s
+                """,
+                (cv_id,),
+            )
+            row = await cur.fetchone()
+            assert row is not None
+            assert secret_phrase.encode("utf-8") not in bytes(row[0])
+            assert b"fake-secret-bytes" not in bytes(row[1])
+            assert row[2] is not None
+            assert b"Built Python services" not in bytes(row[2])
+            assert row[3] == {}
 
         loaded_cv = await store.get_cv(cv_id)
         assert loaded_cv is not None
         assert secret_phrase in loaded_cv.extracted_text
         assert loaded_cv.raw_file_bytes == b"%PDF-1.4 fake-secret-bytes"
+        assert loaded_cv.sections == {"experience": "Built Python services."}
         assert len(loaded_cv.passages) == 1
         assert pytest.approx(loaded_cv.passages[0].embedding, abs=1e-2) == [0.25, -0.5, 0.75, 0.125]
 
@@ -193,16 +202,22 @@ async def test_postgres_migrations_and_full_repository_lifecycle() -> None:
         today = datetime.now(UTC).date()
         before = await store.get_daily_usage(day=today, user_id=user_id)
         rid = await store.reserve(
-            day=today, user_id=user_id, estimate_usd=0.5,
-            daily_budget_usd=0, daily_limit_per_user=0,
+            day=today,
+            user_id=user_id,
+            estimate_usd=0.5,
+            daily_budget_usd=0,
+            daily_limit_per_user=0,
         )
         await store.finalize(rid, cost_usd=0.2, tokens=100)
         after = await store.get_daily_usage(day=today, user_id=user_id)
         assert after.user_requests == before.user_requests + 1
         assert after.total_cost_usd == pytest.approx(before.total_cost_usd + 0.2)
         rid2 = await store.reserve(
-            day=today, user_id=user_id, estimate_usd=0.1,
-            daily_budget_usd=0, daily_limit_per_user=0,
+            day=today,
+            user_id=user_id,
+            estimate_usd=0.1,
+            daily_budget_usd=0,
+            daily_limit_per_user=0,
         )
         await store.release(rid2)
         assert (await store.get_daily_usage(day=today, user_id=user_id)).user_requests == (
@@ -213,8 +228,11 @@ async def test_postgres_migrations_and_full_repository_lifecycle() -> None:
         results = await asyncio.gather(
             *[
                 store.reserve(
-                    day=today, user_id=user_id, estimate_usd=0.0,
-                    daily_budget_usd=0, daily_limit_per_user=limit,
+                    day=today,
+                    user_id=user_id,
+                    estimate_usd=0.0,
+                    daily_budget_usd=0,
+                    daily_limit_per_user=limit,
                 )
                 for _ in range(10)
             ],
@@ -238,4 +256,118 @@ async def test_postgres_migrations_and_full_repository_lifecycle() -> None:
         purged = await store.get_daily_usage(day=today, user_id="purged")
         assert purged.user_requests >= 1
     finally:
+        await store.close()
+
+
+async def test_postgres_purged_user_cannot_write_until_the_mark_expires() -> None:
+    await run_migrations(TEST_DB_URL, MIGRATIONS_DIR)
+    store = PostgresStore(TEST_DB_URL, AesGcmEncryptor("dev-insecure-32-byte-key-replace"))
+    await store.open()
+    user_id = f"pg-user-{uuid.uuid4()}"
+
+    def new_jd() -> JdRecord:
+        return JdRecord(
+            jd_id=str(uuid.uuid4()),
+            user_id=user_id,
+            title="Engineer",
+            raw_text="Requires Python.",
+            target_level=SkillLevel.MID,
+            extracted_skills=[],
+            created_at=datetime.now(UTC),
+        )
+
+    try:
+        # A write running at the same time as the purge is either deleted by it or refused.
+        await asyncio.gather(
+            store.save_jd(new_jd()),
+            store.purge_user(user_id),
+            store.save_jd(new_jd()),
+            return_exceptions=True,
+        )
+        async with await psycopg.AsyncConnection.connect(TEST_DB_URL, autocommit=True) as conn:
+            cur = await conn.execute("SELECT count(*) FROM jds WHERE user_id = %s", (user_id,))
+            assert await cur.fetchone() == (0,)
+            with pytest.raises(PreconditionFailedError):
+                await store.save_jd(new_jd())
+
+            await conn.execute(
+                "UPDATE purged_users SET purged_at = NOW() - INTERVAL '2 hours' WHERE user_id = %s",
+                (user_id,),
+            )
+        await store.save_jd(new_jd())
+        await store.purge_user(user_id)
+    finally:
+        await store.close()
+
+
+async def test_postgres_sections_enc_backfill_and_fallback() -> None:
+    await run_migrations(TEST_DB_URL, MIGRATIONS_DIR)
+    encryptor = AesGcmEncryptor("dev-insecure-32-byte-key-replace")
+    store = PostgresStore(TEST_DB_URL, encryptor)
+    await store.open()
+
+    user_id = f"pg-backfill-{uuid.uuid4()}"
+    legacy_ids = [str(uuid.uuid4()) for _ in range(5)]
+    secret_prefix = "LEGACY_SECTION_PLAINTEXT_"
+
+    try:
+        # Insert legacy rows with plaintext sections_json and NULL sections_enc.
+        async with await psycopg.AsyncConnection.connect(TEST_DB_URL) as conn:
+            for idx, cv_id in enumerate(legacy_ids):
+                await conn.execute(
+                    """
+                    INSERT INTO cvs (
+                        id, user_id, label, format, file_content_enc,
+                        extracted_text_enc, sections_json, sections_enc,
+                        extracted_skill_ids, created_at
+                    )
+                    VALUES (%s, %s, %s, 'TEXT', NULL, %s, %s::jsonb, NULL, %s, NOW())
+                    """,
+                    (
+                        cv_id,
+                        user_id,
+                        f"Legacy CV {idx}",
+                        encryptor.encrypt_text(f"Extracted text {idx}"),
+                        f'{{"experience": "{secret_prefix}{idx}"}}',
+                        ["python"],
+                    ),
+                )
+            await conn.commit()
+
+        # Before backfill, get_cv falls back to sections_json.
+        pre = await store.get_cv(legacy_ids[0])
+        assert pre is not None
+        assert pre.sections == {"experience": f"{secret_prefix}0"}
+
+        # Two concurrent backfill processes convert all rows safely in small batches.
+        c1, c2 = await asyncio.gather(
+            store.backfill_sections_enc(batch_size=2),
+            store.backfill_sections_enc(batch_size=2),
+        )
+        assert c1 + c2 == len(legacy_ids)
+
+        # Idempotent: running again converts 0 rows.
+        assert await store.backfill_sections_enc(batch_size=2) == 0
+
+        # Raw SQL: sections_enc is populated without plaintext and sections_json is '{}'.
+        async with (
+            await psycopg.AsyncConnection.connect(TEST_DB_URL) as conn,
+            conn.cursor() as cur,
+        ):
+            for idx, cv_id in enumerate(legacy_ids):
+                await cur.execute(
+                    "SELECT sections_enc, sections_json FROM cvs WHERE id = %s",
+                    (cv_id,),
+                )
+                row = await cur.fetchone()
+                assert row is not None
+                assert row[0] is not None
+                assert f"{secret_prefix}{idx}".encode() not in bytes(row[0])
+                assert row[1] == {}
+
+                loaded = await store.get_cv(cv_id)
+                assert loaded is not None
+                assert loaded.sections == {"experience": f"{secret_prefix}{idx}"}
+    finally:
+        await store.purge_user(user_id)
         await store.close()

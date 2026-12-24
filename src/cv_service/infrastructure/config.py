@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     )
     identity_grpc_addr: str = Field(default="localhost:8101", alias="IDENTITY_GRPC_ADDR")
     ai_grpc_addr: str = Field(default="localhost:8103", alias="AI_GRPC_ADDR")
-    ai_embed_timeout_seconds: float = Field(default=30.0, alias="AI_EMBED_TIMEOUT_SECONDS")
+    ai_embed_timeout_seconds: float = Field(default=90.0, alias="AI_EMBED_TIMEOUT_SECONDS")
     skills_taxonomy_path: Path = Field(
         default=Path("taxonomy/skills.yaml"),
         alias="SKILLS_TAXONOMY_PATH",
@@ -52,8 +52,8 @@ class Settings(BaseSettings):
     bedrock_guardrail_id: str = Field(default="", alias="BEDROCK_GUARDRAIL_ID")
     bedrock_guardrail_version: str = Field(default="1", alias="BEDROCK_GUARDRAIL_VERSION")
     llm_max_cost_usd: float = Field(default=0.25, alias="LLM_MAX_COST_USD")
-    llm_input_price_per_1k_usd: float = Field(default=0.0001, alias="LLM_INPUT_PRICE_PER_1K_USD")
-    llm_output_price_per_1k_usd: float = Field(default=0.0005, alias="LLM_OUTPUT_PRICE_PER_1K_USD")
+    llm_input_price_per_1k_usd: float = Field(default=0.001, alias="LLM_INPUT_PRICE_PER_1K_USD")
+    llm_output_price_per_1k_usd: float = Field(default=0.005, alias="LLM_OUTPUT_PRICE_PER_1K_USD")
 
     # Env-level cost cap (NFR4): checked before every L4 call, enforced per UTC day.
     llm_daily_budget_usd: float = Field(default=5.0, alias="LLM_DAILY_BUDGET_USD")

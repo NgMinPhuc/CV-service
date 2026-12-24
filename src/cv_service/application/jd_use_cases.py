@@ -7,12 +7,16 @@ import uuid
 from datetime import UTC, datetime
 
 from cv_service.domain.errors import InvalidInputError
-from cv_service.domain.models import AuthContext, JdRecord, SkillLevel
+from cv_service.domain.models import AuthContext, JdRecord, JdSkill, SkillLevel
 from cv_service.domain.ports import JdRepository
 from cv_service.infrastructure.parsing.extractor import normalize_text
 from cv_service.infrastructure.taxonomy.skills import SkillTaxonomy
 
 logger = logging.getLogger(__name__)
+
+_MAX_TITLE_CHARS = 200
+# The web client marks a typed interview topic with this title prefix.
+_TOPIC_TITLE_PREFIX = "Topic: "
 
 
 class CreateJdUseCase:
@@ -36,6 +40,8 @@ class CreateJdUseCase:
         target_level: SkillLevel,
     ) -> JdRecord:
         cleaned_title = title.strip()
+        if len(cleaned_title) > _MAX_TITLE_CHARS:
+            raise InvalidInputError(f"JD title must not exceed {_MAX_TITLE_CHARS} characters")
         cleaned_text = normalize_text(raw_text)
         if not cleaned_text:
             raise InvalidInputError("JD raw_text is required")
@@ -54,6 +60,11 @@ class CreateJdUseCase:
             raw_text=cleaned_text,
             target_level=resolved_level,
         )
+        if not jd_skills and cleaned_title.startswith(_TOPIC_TITLE_PREFIX.strip()):
+            jd_skills = [
+                JdSkill(skill_id=skill_id, required_level=resolved_level, weight=1.0)
+                for skill_id in self._taxonomy.resolve_topic(cleaned_text)
+            ]
 
         record = JdRecord(
             jd_id=str(uuid.uuid4()),
