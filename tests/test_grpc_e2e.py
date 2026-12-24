@@ -219,3 +219,93 @@ async def test_grpc_e2e_all_rpcs_auth_and_streaming(
             assert purge_resp.deleted_jds == 1
     finally:
         await server.stop(grace=1.0)
+
+
+async def test_grpc_receive_limit_allows_max_file_size_and_app_rejects_limit_plus_one(
+    memory_store: InMemoryStore,
+    taxonomy: SkillTaxonomy,
+    jwt_verifier: JwtVerifier,
+    rsa_key: RsaKeyHelper,
+) -> None:
+    """B2: server receive limit = max_file_bytes + 1 MB.
+
+    5 MB passes transport and 5 MB + 1 hits the application size limit.
+    """
+    max_file_bytes = 5 * 1024 * 1024
+    servicer = CvServiceServicer(
+        upload_cv=UploadCvUseCase(
+            cv_repo=memory_store,
+            embedder=FakeEmbedder(dimension=16),
+            taxonomy=taxonomy,
+            max_file_bytes=max_file_bytes,
+        ),
+        list_cvs=ListCvsUseCase(memory_store),
+        create_jd=CreateJdUseCase(jd_repo=memory_store, taxonomy=taxonomy),
+        list_jds=ListJdsUseCase(memory_store),
+        get_profile=GetProfileUseCase(
+            cv_repo=memory_store, jd_repo=memory_store, profile_repo=memory_store
+        ),
+        push_evidence=PushSessionEvidenceUseCase(
+            cv_repo=memory_store, jd_repo=memory_store, evidence_repo=memory_store
+        ),
+        suggest_improvements=SuggestImprovementsUseCase(
+            cv_repo=memory_store,
+            jd_repo=memory_store,
+            evidence_repo=memory_store,
+            suggestion_repo=memory_store,
+            llm_client=FakeLLMClient(),
+            guard_client=FakeGuardClient(),
+            knowledge_client=FakeKnowledgeClient(),
+            taxonomy=taxonomy,
+        ),
+        delete_cv=DeleteCvUseCase(memory_store),
+        purge_user=PurgeUserUseCase(memory_store),
+        taxonomy=taxonomy,
+    )
+
+    server, port = build_grpc_server(
+        servicer=servicer,
+        jwt_verifier=jwt_verifier,
+        port=0,
+        max_file_bytes=max_file_bytes,
+    )
+    await server.start()
+    await mark_serving(server)
+
+    user_token = rsa_key.mint_token(user_id="user-b2", roles=["CANDIDATE"])
+    user_md = [("authorization", f"Bearer {user_token}")]
+
+    try:
+        async with grpc.aio.insecure_channel(f"127.0.0.1:{port}") as channel:
+            stub = cv_service_pb2_grpc.CvServiceStub(channel)
+
+            # Exactly max_file_bytes (5 MB > 4 MB gRPC default): must get past gRPC transport
+            # and not fail the application's file-size check.
+            exact_payload = b"%PDF-1.4\n" + b"0" * (max_file_bytes - 9)
+            with pytest.raises(grpc.aio.AioRpcError) as exact_exc:
+                await stub.UploadCv(
+                    cv_service_pb2.UploadCvRequest(
+                        format=cv_service_pb2.CV_FILE_FORMAT_PDF,
+                        file_content=exact_payload,
+                        label="Exact 5MB",
+                    ),
+                    metadata=user_md,
+                )
+            assert exact_exc.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+            assert "exceeds max size" not in (exact_exc.value.details() or "").lower()
+
+            # max_file_bytes + 1 byte: must pass gRPC transport and hit app's own size error.
+            oversized_payload = b"%PDF-1.4\n" + b"0" * (max_file_bytes - 9 + 1)
+            with pytest.raises(grpc.aio.AioRpcError) as over_exc:
+                await stub.UploadCv(
+                    cv_service_pb2.UploadCvRequest(
+                        format=cv_service_pb2.CV_FILE_FORMAT_PDF,
+                        file_content=oversized_payload,
+                        label="5MB + 1B",
+                    ),
+                    metadata=user_md,
+                )
+            assert over_exc.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+            assert "exceeds max" in (over_exc.value.details() or "").lower()
+    finally:
+        await server.stop(grace=1.0)

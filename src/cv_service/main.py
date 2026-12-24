@@ -138,6 +138,7 @@ async def serve(settings: Settings) -> None:
         jwt_verifier=jwt_verifier,
         port=settings.grpc_port,
         tracer=tracer,
+        max_file_bytes=settings.max_cv_file_bytes,
     )
 
     stop_event = asyncio.Event()
