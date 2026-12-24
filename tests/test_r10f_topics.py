@@ -52,3 +52,61 @@ async def test_only_topics_use_the_loose_match(
         auth=auth, title="Nhân viên", raw_text="Nhập cơ sở dữ liệu", target_level=SkillLevel.MID
     )
     assert jd.extracted_skills == []
+
+
+@pytest.mark.parametrize(
+    ("topic", "expected_skill"),
+    [
+        ("react hooks", "react"),
+        ("React hooks", "react"),
+        ("react hooks & rendering", "react"),
+        ("go channels", "go"),
+        ("go concurrency", "go"),
+        ("spring transactions", "spring"),
+        ("spark partitions", "spark"),
+        ("rails migrations", "ruby-on-rails"),
+        ("swift optionals", "swift"),
+        ("express middleware", "express"),
+        ("helm charts", "helm"),
+        ("ray actors", "ray"),
+        ("C pointers", "c"),
+        ("R dataframes", "r-lang"),
+    ],
+)
+def test_resolve_topic_ambiguous_skills(
+    taxonomy: SkillTaxonomy, topic: str, expected_skill: str
+) -> None:
+    resolved = taxonomy.extract_skill_ids(topic) or taxonomy.resolve_topic(topic)
+    assert expected_skill in resolved
+
+
+@pytest.mark.parametrize(
+    "topic",
+    [
+        "nấu phở",
+        "underwater basket weaving",
+        "go to market strategy",
+        "how to react quickly",
+        "express yourself",
+        "vitamin c",
+        "plan c",
+        "plan C",
+    ],
+)
+def test_resolve_topic_rejects_non_skills_and_prose(taxonomy: SkillTaxonomy, topic: str) -> None:
+    assert taxonomy.extract_skill_ids(topic) == []
+    assert taxonomy.resolve_topic(topic) == []
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "We need to react quickly and express our ideas.",
+        "This spring we will go to market with a spark of creativity.",
+        "Take the helm of the project and keep it on the rails.",
+        "Take vitamin c or follow plan c for a swift recovery.",
+        "A ray of sunshine through the window.",
+    ],
+)
+def test_extract_skill_ids_prose_unchanged(taxonomy: SkillTaxonomy, prose: str) -> None:
+    assert taxonomy.extract_skill_ids(prose) == []
