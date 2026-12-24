@@ -40,14 +40,15 @@ class GetProfileUseCase:
             raise InvalidInputError("cv_id and jd_id are required")
 
         cv = await self._cv_repo.get_cv(cv_id.strip())
-        if cv is None:
+        if cv is None or (not auth.is_service and cv.user_id != auth.user_id):
+            if cv is not None:
+                logger.info("cv_ownership_denied", extra={"cv_id": cv.cv_id})
             raise NotFoundError(f"CV not found: {cv_id}")
         jd = await self._jd_repo.get_jd(jd_id.strip())
-        if jd is None:
+        if jd is None or (not auth.is_service and jd.user_id != auth.user_id):
+            if jd is not None:
+                logger.info("jd_ownership_denied", extra={"jd_id": jd.jd_id})
             raise NotFoundError(f"JD not found: {jd_id}")
-
-        if not auth.is_service and (cv.user_id != auth.user_id or jd.user_id != auth.user_id):
-            raise PermissionDeniedError("Caller does not own the requested CV or JD")
 
         cv_skill_set = set(cv.extracted_skill_ids)
         gap_skill_ids = [
