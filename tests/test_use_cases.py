@@ -36,6 +36,36 @@ from cv_service.infrastructure.postgres.repositories import decode_page_token, e
 from cv_service.infrastructure.taxonomy.skills import SkillTaxonomy
 
 
+@pytest.mark.asyncio
+async def test_profile_carries_redacted_and_capped_job_text(
+    memory_store: InMemoryStore, taxonomy: SkillTaxonomy, user_a_auth: AuthContext
+) -> None:
+    cv = await UploadCvUseCase(
+        cv_repo=memory_store, embedder=FakeEmbedder(), taxonomy=taxonomy
+    ).execute(
+        auth=user_a_auth,
+        file_format=CvFileFormat.TEXT,
+        file_content=b"",
+        raw_text="Experience\nBuilt Python services.",
+        label="CV",
+    )
+    jd = await CreateJdUseCase(jd_repo=memory_store, taxonomy=taxonomy).execute(
+        auth=user_a_auth,
+        title="Junior Data Engineer",
+        raw_text="Maintain daily Python loading jobs. Send your CV to hr@example.com.\n"
+        + "More details. " * 600,
+        target_level=SkillLevel.JUNIOR,
+    )
+    profile = await GetProfileUseCase(
+        cv_repo=memory_store, jd_repo=memory_store, profile_repo=memory_store
+    ).execute(auth=user_a_auth, cv_id=cv.cv_id, jd_id=jd.jd_id)
+
+    assert profile.jd_title == "Junior Data Engineer"
+    assert profile.jd_text.startswith("Maintain daily Python loading jobs.")
+    assert "hr@example.com" not in profile.jd_text
+    assert len(profile.jd_text) == 4000
+
+
 class FailingEmbedder:
     async def embed_texts(self, texts: list[str], auth_token: str = "") -> list[list[float]]:
         raise ExternalServiceError("AI service down")

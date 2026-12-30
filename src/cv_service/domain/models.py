@@ -162,6 +162,8 @@ class CandidateProfile:
     jd_skills: list[JdSkill]
     gap_skill_ids: list[str]
     cv_passages: list[CvPassage]
+    jd_title: str = ""
+    jd_text: str = ""  # contact data removed, length capped
 
 
 @dataclass(frozen=True)
