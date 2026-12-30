@@ -13,8 +13,12 @@ from cv_service.domain.ports import (
     ProfileRepository,
     PurgeRepository,
 )
+from cv_service.infrastructure.parsing.redact import redact_pii
 
 logger = logging.getLogger(__name__)
+
+# Enough for the duties and requirements of a job post; the rest is usually company text.
+_MAX_PROFILE_JD_CHARS = 4000
 
 
 class GetProfileUseCase:
@@ -64,6 +68,8 @@ class GetProfileUseCase:
             jd_skills=list(jd.extracted_skills),
             gap_skill_ids=gap_skill_ids,
             cv_passages=list(cv.passages),
+            jd_title=redact_pii(jd.title),
+            jd_text=redact_pii(jd.raw_text)[:_MAX_PROFILE_JD_CHARS],
         )
         await self._profile_repo.upsert_profile(profile)
 

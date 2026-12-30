@@ -441,6 +441,8 @@ class CvServiceServicer(cv_service_pb2_grpc.CvServiceServicer):
                         )
                         for p in profile.cv_passages
                     ],
+                    jd_title=profile.jd_title,
+                    jd_text=profile.jd_text,
                 )
             )
         except DomainError as exc:
